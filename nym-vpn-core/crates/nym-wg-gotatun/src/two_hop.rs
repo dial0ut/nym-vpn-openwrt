@@ -36,7 +36,7 @@ use gotatun::{
     },
     udp::{
         UdpRecv, UdpSend, UdpTransportFactory, UdpTransportFactoryParams,
-        channel::{UdpChannelFactory, UdpChannelTx, UdpChannelV4Rx, UdpChannelV6Rx},
+        channel::{UdpChannelFactory, UdpChannelRx, UdpChannelTx},
     },
 };
 use tokio::sync::{Mutex, OwnedMutexGuard};
@@ -183,21 +183,15 @@ pub(crate) struct ExitUdpFactory {
 }
 
 impl UdpTransportFactory for ExitUdpFactory {
-    type SendV4 = ExitUdp<UdpChannelTx>;
-    type SendV6 = ExitUdp<UdpChannelTx>;
-    type RecvV4 = ExitUdp<UdpChannelV4Rx>;
-    type RecvV6 = ExitUdp<UdpChannelV6Rx>;
+    type Send = ExitUdp<UdpChannelTx>;
+    type Recv = ExitUdp<UdpChannelRx>;
 
     async fn bind(
         &mut self,
         params: &UdpTransportFactoryParams,
-    ) -> io::Result<((Self::SendV4, Self::RecvV4), (Self::SendV6, Self::RecvV6))> {
-        let ((tx_v4, rx_v4), (tx_v6, rx_v6)) =
-            self.link.exit_udp.lock().await.bind(params).await?;
-        Ok((
-            (self.keep(tx_v4), self.keep(rx_v4)),
-            (self.keep(tx_v6), self.keep(rx_v6)),
-        ))
+    ) -> io::Result<(Self::Send, Self::Recv)> {
+        let (tx, rx) = self.link.exit_udp.lock().await.bind(params).await?;
+        Ok((self.keep(tx), self.keep(rx)))
     }
 }
 
@@ -225,16 +219,8 @@ impl UdpSend for ExitUdp<UdpChannelTx> {
     }
 }
 
-impl UdpRecv for ExitUdp<UdpChannelV4Rx> {
-    type RecvManyBuf = <UdpChannelV4Rx as UdpRecv>::RecvManyBuf;
-
-    async fn recv_from(&mut self, pool: &mut PacketBufPool) -> io::Result<(Packet, SocketAddr)> {
-        self.inner.recv_from(pool).await
-    }
-}
-
-impl UdpRecv for ExitUdp<UdpChannelV6Rx> {
-    type RecvManyBuf = <UdpChannelV6Rx as UdpRecv>::RecvManyBuf;
+impl UdpRecv for ExitUdp<UdpChannelRx> {
+    type RecvManyBuf = <UdpChannelRx as UdpRecv>::RecvManyBuf;
 
     async fn recv_from(&mut self, pool: &mut PacketBufPool) -> io::Result<(Packet, SocketAddr)> {
         self.inner.recv_from(pool).await
@@ -337,8 +323,7 @@ mod tests {
 
     fn bind_params() -> UdpTransportFactoryParams {
         UdpTransportFactoryParams {
-            addr_v4: Ipv4Addr::UNSPECIFIED,
-            addr_v6: Ipv6Addr::UNSPECIFIED,
+            addr: None,
             port: 0,
             #[cfg(target_os = "linux")]
             fwmark: None,
@@ -353,7 +338,7 @@ mod tests {
         let mut exit_udp = ExitUdpFactory {
             link: Arc::clone(&link),
         };
-        let ((exit_tx, mut exit_rx), _v6) = exit_udp.bind(&bind_params()).await.unwrap();
+        let (exit_tx, mut exit_rx) = exit_udp.bind(&bind_params()).await.unwrap();
 
         // The entry device held these two ends and dropped them when stopped.
         let entry_tx = Arc::clone(&link.entry_tx).lock_owned().await;
@@ -382,14 +367,14 @@ mod tests {
         let mut entry_rx = Arc::clone(&link.entry_rx).lock_owned().await;
 
         // A well-formed datagram, as the exit device would send it.
-        let (exit_ends, _v6) = exit_udp.bind(&bind_params()).await.unwrap();
+        let exit_ends = exit_udp.bind(&bind_params()).await.unwrap();
         let datagram = gotatun::packet::Packet::from_bytes(BytesMut::from(&[0u8; 32][..]));
         exit_ends.0.send_to(datagram, exit()).await.unwrap();
         let mut pool = PacketBufPool::new(1);
         let packet = entry_rx.recv(&mut pool).await.unwrap().next().unwrap();
 
         // The exit device is stopped and dropped.
-        drop((exit_ends, _v6, exit_udp));
+        drop((exit_ends, exit_udp));
 
         entry_tx.send(packet).await.unwrap();
         let waiting =
