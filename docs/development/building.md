@@ -67,11 +67,11 @@ like cortex-a9 get built.
 and `-Z build-std`.
 
 ```bash
-cd docker/tier3-musl
+cd docker
 ./build-tier3.sh mips
 ```
 
-`docker/tier3-musl/` holds a Dockerfile per target with musl.cc toolchains, plus patch scripts for
+`docker/` holds a Dockerfile per target with musl.cc toolchains, plus patch scripts for
 crates that lack `portable-atomic` support on 32-bit.
 
 The images install one dated nightly, `RUST_NIGHTLY` in `scripts/versions.sh`, passed in as a
@@ -95,7 +95,7 @@ filesystem inside the container fixes it.
 6. Strips with the target `strip`
 7. Copies binaries back to the mounted volume
 
-Plain GCC is used as the linker. The CRT-path wrapper scripts in `docker/tier3-musl/` are only
+Plain GCC is used as the linker. The CRT-path wrapper scripts in `docker/` are only
 needed when Rust passes bare `crt*.o` filenames, which it does not do here.
 
 | Target | Extra flags |

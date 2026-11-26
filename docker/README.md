@@ -14,7 +14,7 @@ Docker images and build scripts for cross-compiling nym-vpn to Rust Tier 3 musl 
 ## Quick Start
 
 ```bash
-cd docker/tier3-musl
+cd docker
 
 # Build Docker image (one-time setup) with the pinned nightly
 source ../../scripts/versions.sh
@@ -32,7 +32,7 @@ docker run --rm -v "$(pwd)":/home/rust/src nym-musl-cross:mipsel-musl /opt/build
 ## Building All Targets
 
 ```bash
-cd docker/tier3-musl
+cd docker
 
 # Build all Docker images with the pinned nightly
 source ../../scripts/versions.sh
@@ -81,7 +81,7 @@ Expect 15-30 minutes per target due to:
 ## Directory Structure
 
 ```
-docker/tier3-musl/
+docker/
 ├── Dockerfile.mips           # MIPS big-endian image
 ├── Dockerfile.mipsel         # MIPS little-endian image
 ├── Dockerfile.riscv64        # RISC-V 64-bit image

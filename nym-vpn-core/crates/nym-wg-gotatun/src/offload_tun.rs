@@ -78,6 +78,10 @@ const TCP_CWR: u8 = 0x80;
 
 /// Offset of the checksum in a TCP header.
 const TCP_CHECKSUM: usize = 16;
+/// The smallest segment size the kernel cuts a merged TCP packet into, its
+/// `TCP_MIN_GSO_SIZE`. Given a smaller one it cuts at this size instead,
+/// and drops the packet if that leaves nothing to cut.
+const TCP_MIN_SEGMENT: usize = 8;
 
 const UDP_HEADER_LEN: usize = 8;
 /// Offset of the checksum in a UDP header.
@@ -371,7 +375,7 @@ async fn write_loop(tun: Weak<Tun>, mut rx: mpsc::Receiver<Packet>, offload: Off
                     tracing::error!("Tunnel interface is gone: {err}");
                     return;
                 }
-                tracing::trace!("Failed to write to the tunnel interface: {err}");
+                stats.refused(group.count, &err);
             }
         }
         batch.clear();
@@ -383,14 +387,40 @@ async fn write_loop(tun: Weak<Tun>, mut rx: mpsc::Receiver<Packet>, offload: Off
 struct WriteStats {
     packets: u64,
     writes: u64,
+    /// Packets of frames the interface did not take.
+    refused: u64,
 }
+
+impl WriteStats {
+    /// Counts the packets of a frame the interface did not take.
+    fn refused(&mut self, packets: usize, err: &io::Error) {
+        // A merged frame the kernel refuses is one this code built wrongly
+        // for it, and the next will be too: said once, where it is seen.
+        if packets > 1 && self.refused == 0 {
+            tracing::warn!(
+                "The tunnel interface refused a frame of {packets} merged packets: {err}"
+            );
+        } else {
+            tracing::trace!("Failed to write to the tunnel interface: {err}");
+        }
+        self.refused += packets as u64;
+        #[cfg(test)]
+        REFUSED.fetch_add(packets, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Packets of frames the interface refused, for tests to see that there
+/// were none.
+#[cfg(test)]
+static REFUSED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 impl Drop for WriteStats {
     fn drop(&mut self) {
         tracing::debug!(
-            "Tunnel interface writer: {} packets in {} writes",
+            "Tunnel interface writer: {} packets in {} writes, {} refused",
             self.packets,
-            self.writes
+            self.writes,
+            self.refused
         );
     }
 }
@@ -538,7 +568,9 @@ fn finish_checksum(packet: &mut [u8], header: &VnetHdr) -> Result<(), &'static s
         return Err("checksum outside the packet");
     }
     let checksum = !fold(sum(&packet[start..], 0));
-    put_u16(packet, field, checksum);
+    // Zero means "no checksum" in UDP. Ones are the same number, and what
+    // the kernel writes in its place whatever the protocol.
+    put_u16(packet, field, if checksum == 0 { 0xffff } else { checksum });
     Ok(())
 }
 
@@ -772,7 +804,12 @@ impl Flow {
         }
     }
 
+    /// Whether the packet arrived sound: its transport checksum and, for
+    /// IPv4, its header checksum, which a merged packet gets anew as well.
     fn checksum_ok(&self, packet: &[u8]) -> bool {
+        if !self.v6 && fold(sum(&packet[..self.l4], 0)) != 0xffff {
+            return false;
+        }
         let l4_len = packet.len() - self.l4;
         fold(sum(
             &packet[self.l4..],
@@ -793,11 +830,14 @@ impl Flow {
             head[1] == packet[1] && head[6] == packet[6] && head[8] == packet[8]
         };
         ip && match self.transport {
-            // Acknowledgement number, window, options.
+            // Acknowledgement number, the bits next to the data offset
+            // (reserved, and the AE flag of accurate ECN), window, urgent
+            // pointer, options: everything but the sequence number, the
+            // flags `mergeable` allows and the checksum.
             Transport::Tcp { .. } => {
-                head[l4 + 8..l4 + 12] == packet[l4 + 8..l4 + 12]
+                head[l4 + 8..l4 + 13] == packet[l4 + 8..l4 + 13]
                     && head[l4 + 14..l4 + 16] == packet[l4 + 14..l4 + 16]
-                    && head[l4 + 20..self.data] == packet[l4 + 20..self.data]
+                    && head[l4 + 18..self.data] == packet[l4 + 18..self.data]
             }
             Transport::Udp => true,
         }
@@ -891,6 +931,9 @@ impl Coalescer {
                 ),
                 Transport::Udp => (true, 0, false),
             };
+            // The first packet sets the segment size of the group, so one
+            // the kernel would not cut at stays alone.
+            let too_small = !udp && payload < TCP_MIN_SEGMENT;
             self.flows.insert(flow.key, self.groups.len());
             self.groups.push(Group {
                 head: index,
@@ -904,7 +947,7 @@ impl Coalescer {
                 udp,
                 next_sequence,
                 push,
-                open: !push,
+                open: !push && !too_small,
                 head_verified: false,
             });
         }
@@ -1033,6 +1076,13 @@ impl Coalescer {
         put_u16(packet, group.l4 + checksum, pseudo);
     }
 }
+
+#[cfg(test)]
+mod kernel;
+#[cfg(test)]
+mod packets;
+#[cfg(test)]
+mod randomized;
 
 #[cfg(test)]
 mod tests {
@@ -1522,111 +1572,99 @@ mod tests {
         );
     }
 
-    /// Sets the addresses and ports of a [`datagram`] and redoes its checksum.
-    fn readdress(packet: &mut [u8], source: [u8; 4], destination: [u8; 4], ports: (u16, u16)) {
-        packet[12..16].copy_from_slice(&source);
-        packet[16..20].copy_from_slice(&destination);
-        put_u16(packet, 20, ports.0);
-        put_u16(packet, 22, ports.1);
-        set_ip_length(packet, false, 20);
-        put_u16(packet, 20 + UDP_CHECKSUM, 0);
-        let udp_len = packet.len() - 20;
-        let checksum = !fold(sum(
-            &packet[20..],
-            pseudo_sum(packet, false, IP_PROTOCOL_UDP, udp_len),
-        ));
-        put_u16(packet, 20 + UDP_CHECKSUM, checksum);
+    #[test]
+    fn a_partial_checksum_that_comes_out_as_zero_is_written_as_ones() {
+        // The same datagram, with two payload bytes chosen so that the
+        // finished checksum is zero, which UDP reads as "not checked".
+        let mut packet = vec![0u8; 20 + 8 + 2];
+        packet[0] = 0x45;
+        packet[3] = 30;
+        packet[9] = 17;
+        packet[12..16].copy_from_slice(&[10, 2, 0, 5]);
+        packet[16..20].copy_from_slice(&[9, 9, 9, 9]);
+        put_u16(&mut packet, 20, 40000);
+        put_u16(&mut packet, 22, 53);
+        put_u16(&mut packet, 24, 10);
+        let pseudo = fold(sum(&packet[12..20], 17 + 10));
+        put_u16(&mut packet, 26, pseudo);
+        let so_far = fold(sum(&packet[20..], 0));
+        put_u16(&mut packet, 28, 0xffff - so_far);
+
+        let mut frame = vec![0u8; VNET_HDR_LEN];
+        VnetHdr {
+            flags: VNET_F_NEEDS_CSUM,
+            csum_start: 20,
+            csum_offset: 6,
+            ..Default::default()
+        }
+        .write(&mut frame);
+        frame.extend_from_slice(&packet);
+
+        let out = segments(&frame);
+        assert_eq!(get_u16(&out[0], 26), 0xffff);
+        assert_eq!(
+            fold(sum(&out[0][20..], sum(&out[0][12..20], 17 + 10))),
+            0xffff
+        );
     }
 
-    /// The frame formats against a real interface, UDP both ways: the
-    /// kernel must deliver every datagram of a merged frame, and what it
-    /// hands over as one large packet must split into sound datagrams.
-    ///
-    /// Run as root in a network namespace of its own:
-    /// `unshare -n <test binary> --ignored kernel`.
-    #[tokio::test]
-    #[ignore = "creates a TUN device; needs root and Linux 6.2"]
-    async fn the_kernel_agrees_on_the_frame_format() {
-        use std::{os::fd::AsRawFd, time::Duration};
-        use tokio::time::timeout;
+    #[test]
+    fn segments_smaller_than_the_kernel_cuts_are_not_merged() {
+        // Two of seven bytes: the kernel would cut at eight, and with
+        // nothing to cut at eight it would drop them.
+        let small = |sequence: u32, id| Segment::new(sequence, TCP_MIN_SEGMENT - 1).id(id).build();
+        let batch = vec![small(1000, 1), small(1007, 2)];
+        assert_eq!(frames(&batch).len(), 2);
 
-        const LOCAL: [u8; 4] = [10, 9, 0, 1];
-        const PEER: [u8; 4] = [10, 9, 0, 2];
+        // Of eight they are.
+        let batch = vec![
+            Segment::new(1000, TCP_MIN_SEGMENT).id(1).build(),
+            Segment::new(1008, TCP_MIN_SEGMENT).id(2).build(),
+        ];
+        let frames_of_eight = frames(&batch);
+        assert_eq!(frames_of_eight.len(), 1);
+        assert_eq!(segments(&frames_of_eight[0]), batch);
 
-        let mut config = tun::Configuration::default();
-        config
-            .tun_name("nymtest0")
-            .address(std::net::Ipv4Addr::from(LOCAL))
-            .netmask((255, 255, 255, 0))
-            .mtu(1400)
-            .up();
-        enable_offload(&mut config);
-        let tun = adopt(tun::create_as_async(&config).unwrap()).unwrap();
-        assert!(has_vnet_hdr(tun.as_raw_fd()).unwrap());
-        assert_eq!(set_offload(tun.as_raw_fd()), Offload::TcpAndUdp);
+        // And a small one may end a group of larger ones.
+        let batch = vec![
+            Segment::new(1000, MSS).id(1).build(),
+            Segment::new(1000 + MSS as u32, 1).id(2).build(),
+        ];
+        let with_a_small_end = frames(&batch);
+        assert_eq!(with_a_small_end.len(), 1);
+        assert_eq!(segments(&with_a_small_end[0]), batch);
+    }
 
-        let socket = tokio::net::UdpSocket::bind((std::net::Ipv4Addr::from(LOCAL), 5000))
-            .await
-            .unwrap();
-
-        // In: twenty datagrams in one frame.
-        let batch: Vec<_> = (0..20)
-            .map(|i| {
-                let mut packet = datagram(false, i, 1200, i as u8);
-                readdress(&mut packet, PEER, LOCAL, (4000, 5000));
-                packet
-            })
-            .collect();
+    #[test]
+    fn a_wrong_ip_header_checksum_is_not_merged_away() {
+        // Merging writes a new IP header, checksum included: a packet whose
+        // own was wrong would come out of it repaired.
+        let mut batch = burst(3, false);
+        batch[1][10] ^= 0x01;
         let frames = frames(&batch);
-        assert_eq!(frames.len(), 1);
-        write(&tun, &frames[0]).await.unwrap();
 
-        let mut buf = [0u8; 2000];
-        for packet in &batch {
-            let (len, from) = timeout(Duration::from_secs(2), socket.recv_from(&mut buf))
-                .await
-                .expect("the kernel dropped a merged datagram")
-                .unwrap();
-            assert_eq!(from, "10.9.0.2:4000".parse().unwrap());
-            assert_eq!(buf[..len], packet[28..]);
+        assert_eq!(frames.len(), 3);
+        for (frame, packet) in frames.iter().zip(&batch) {
+            assert_eq!(gso_type(frame), VNET_GSO_NONE);
+            assert_eq!(&frame[VNET_HDR_LEN..], packet);
         }
+    }
 
-        // Out: one send of five datagrams' worth, segmented by the kernel.
-        let size: libc::c_int = 1000;
-        // SAFETY: the option takes an int, passed with its size.
-        let result = unsafe {
-            libc::setsockopt(
-                socket.as_raw_fd(),
-                libc::SOL_UDP,
-                libc::UDP_SEGMENT,
-                (&raw const size).cast(),
-                size_of::<libc::c_int>() as libc::socklen_t,
-            )
-        };
-        assert_eq!(result, 0);
-        let payload: Vec<u8> = (0..5000u32).map(|i| (i % 251) as u8).collect();
-        socket.send_to(&payload, "10.9.0.2:4000").await.unwrap();
+    #[test]
+    fn what_merging_would_change_is_not_merged() {
+        // The bits next to the data offset and the urgent pointer are taken
+        // from the first segment when the kernel cuts the merged packet.
+        for (at, bit) in [(20 + 12, 0x01), (20 + 19, 0x40)] {
+            let mut second = Segment::new(1000 + MSS as u32, MSS).build();
+            second[at] ^= bit;
+            let tcp_len = second.len() - 20;
+            put_u16(&mut second, 20 + TCP_CHECKSUM, 0);
+            let checksum = !fold(sum(&second[20..], tcp_pseudo_sum(&second, false, tcp_len)));
+            put_u16(&mut second, 20 + TCP_CHECKSUM, checksum);
+            let batch = vec![Segment::new(1000, MSS).build(), second];
 
-        let mut frame = vec![0u8; VNET_HDR_LEN + MAX_PACKET];
-        let mut received = Vec::new();
-        while received.len() < payload.len() {
-            let len = timeout(Duration::from_secs(2), read(&tun, &mut frame))
-                .await
-                .expect("nothing to read from the interface")
-                .unwrap();
-            for packet in segments(&frame[..len]) {
-                let Some(flow) = Flow::parse(&packet) else {
-                    continue;
-                };
-                if flow.key.protocol != IP_PROTOCOL_UDP || packet[16..20] != PEER {
-                    continue;
-                }
-                assert!(flow.checksum_ok(&packet));
-                assert_eq!(packet.len(), 28 + 1000);
-                received.extend_from_slice(&packet[28..]);
-            }
+            assert_eq!(frames(&batch).len(), 2);
         }
-        assert_eq!(received, payload);
     }
 
     #[test]

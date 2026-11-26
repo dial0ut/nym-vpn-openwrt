@@ -96,16 +96,16 @@ cd "$BUILD_DIR/nym-vpn-core"
 #   - coarsetime: Use portable-atomic for AtomicU64 (32-bit targets only)
 #   - prometheus: Use portable-atomic for AtomicU64/AtomicI64 (32-bit targets only)
 
-PATCH_SCRIPT="$BUILD_DIR/docker/tier3-musl/patch-crates.sh"
+PATCH_SCRIPT="$BUILD_DIR/docker/patch-crates.sh"
 log_info "Fetching dependencies..."
 cargo fetch --target="${TARGET}"
 
 log_info "Applying build-time crate patches..."
 bash "$PATCH_SCRIPT" "$HOME/.cargo" "$TARGET" "$BUILD_DIR/nym-vpn-core/Cargo.toml"
-# gotatun and nym-gateway-client are patched in place in their git checkouts,
-# and cargo never re-checks a git dependency's sources: drop any artifact
-# built before the patch.
-cargo clean --release --target="${TARGET}" -p gotatun -p nym-gateway-client
+# nym-gateway-client is patched in place in its git checkout, and cargo
+# never re-checks a git dependency's sources: drop any artifact built
+# before the patch.
+cargo clean --release --target="${TARGET}" -p nym-gateway-client
 
 # Set up environment
 # Note: PKG_CONFIG_PATH and lib dirs use COMPILER_TRIPLET (actual toolchain paths)

@@ -52,7 +52,7 @@ image, checks the ELF imports, and uploads `nym-vpnd-{arch}`, `nym-vpnc-{arch}`,
 | Target | Image | Toolchain |
 |--------|-------|-----------|
 | x86_64, i686, aarch64, armv7 | `messense/rust-musl-cross`, pinned by digest | the image's stable |
-| mips, mipsel, riscv64, armv5te | `docker/tier3-musl/Dockerfile.*`, built per run | `RUST_NIGHTLY` (`scripts/versions.sh`) |
+| mips, mipsel, riscv64, armv5te | `docker/Dockerfile.*`, built per run | `RUST_NIGHTLY` (`scripts/versions.sh`) |
 
 Each sets up an 8 GB swap file first: LTO linking needs it and the runners do not have the RAM.
 
@@ -146,7 +146,7 @@ bumps itself: every pin changes by hand.
 | What | Where |
 |------|-------|
 | Actions | SHA in each `uses:` |
-| Tier 3 base images | digest in `docker/tier3-musl/Dockerfile.*` |
+| Tier 3 base images | digest in `docker/Dockerfile.*` |
 | mips/mipsel GCC toolchains | `TOOLCHAIN_SHA256` in their Dockerfiles |
 | Tier 2 images | digest in the build matrix of `release-musl.yml` |
 | Tier 3 nightly | `RUST_NIGHTLY` in `scripts/versions.sh` |

@@ -99,32 +99,22 @@ impl<F: UdpTransportFactory> AmneziaUdpFactory<F> {
 }
 
 impl<F: UdpTransportFactory> UdpTransportFactory for AmneziaUdpFactory<F> {
-    type SendV4 = AmneziaSend<F::SendV4>;
-    type SendV6 = AmneziaSend<F::SendV6>;
-    type RecvV4 = AmneziaRecv<F::RecvV4>;
-    type RecvV6 = AmneziaRecv<F::RecvV6>;
+    type Send = AmneziaSend<F::Send>;
+    type Recv = AmneziaRecv<F::Recv>;
 
     fn bind(
         &mut self,
         params: &UdpTransportFactoryParams,
-    ) -> impl Future<
-        Output = io::Result<((Self::SendV4, Self::RecvV4), (Self::SendV6, Self::RecvV6))>,
-    > + Send {
+    ) -> impl Future<Output = io::Result<(Self::Send, Self::Recv)>> + Send {
         let azwg = self.params.clone();
         let inner_fut = self.inner.bind(params);
 
         async move {
-            let ((send_v4, recv_v4), (send_v6, recv_v6)) = inner_fut.await?;
+            let (send, recv) = inner_fut.await?;
 
             Ok((
-                (
-                    AmneziaSend::new(send_v4, azwg.clone()),
-                    AmneziaRecv::new(recv_v4, azwg.clone()),
-                ),
-                (
-                    AmneziaSend::new(send_v6, azwg.clone()),
-                    AmneziaRecv::new(recv_v6, azwg),
-                ),
+                AmneziaSend::new(send, azwg.clone()),
+                AmneziaRecv::new(recv, azwg),
             ))
         }
     }

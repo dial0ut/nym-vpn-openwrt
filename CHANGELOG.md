@@ -56,6 +56,18 @@ the GitHub release notes.
     devices, as one large packet; on Linux 6.2 or newer (OpenWrt 24.10) so
     is a burst of UDP datagrams, such as a QUIC download. `nym1` counts
     these large packets, so its packet counters read lower than before.
+- Fast mode needs about half the memory: on an x86 test router the daemon
+  holds about 37 MB when connected, where it held 75 MB. The WireGuard
+  library (gotatun, now 0.10.3) no longer sets aside 4,000 packet buffers
+  per hop when a tunnel starts; it takes them as traffic needs them and
+  keeps them. After 200 Mbit/s of downloads with an upload alongside, the
+  same router held 51 MB. Speed and CPU use are unchanged.
+- The WireGuard tunnel uses one UDP socket for IPv4 and IPv6 where it used
+  one for each.
+- The first connection after updating can take up to half a minute longer,
+  once. Earlier versions stamped their WireGuard handshakes 27 seconds
+  ahead, and a gateway that has just seen one refuses the correctly stamped
+  handshake of this version until that time has passed.
 - In Fast mode the LuCI gateway pickers list the WireGuard gateways with
   their WireGuard scores, the ones Fast mode actually connects through. They
   showed the mixnet lists before.
