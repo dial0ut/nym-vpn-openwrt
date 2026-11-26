@@ -249,31 +249,6 @@ patch_opentelemetry_sdk() {
     add_portable_atomic_dep "$dir"
 }
 
-# ============================================================================
-# Patch: gotatun (git dependency)
-# ============================================================================
-# Problem: Uses std::sync::atomic::AtomicU64 in noise module (rate_limiter, session)
-# Fix: Import AtomicU64 from portable-atomic instead
-# Note: gotatun is a git dependency, so we patch it in-place in the git checkout
-patch_gotatun() {
-    local dir="$1"
-    log_info "Patching gotatun..."
-
-    local f
-    for f in "$dir/gotatun/src/noise/rate_limiter.rs" "$dir/gotatun/src/noise/session.rs"; do
-        if [ -f "$f" ] && grep -q 'std::sync::atomic.*AtomicU64' "$f"; then
-            _sed_i 's|use std::sync::atomic::{AtomicU64, Ordering};|use std::sync::atomic::Ordering;\nuse portable_atomic::AtomicU64;|' "$f"
-            log_info "  patched $(echo "$f" | grep -o 'noise/.*')"
-        fi
-    done
-
-    # Add portable-atomic dependency to the gotatun sub-crate
-    local cargo_toml="$dir/gotatun/Cargo.toml"
-    if [ -f "$cargo_toml" ]; then
-        add_portable_atomic_dep "$dir/gotatun"
-    fi
-}
-
 # The checkout of the revision Cargo.lock pins for <package>, from the
 # repository whose checkout directories are named <repo>-<hash>. Fails
 # rather than guess: patching another checkout patches nothing cargo builds.
@@ -308,11 +283,6 @@ find_git_checkout() {
         return 1
     fi
     echo "$found"
-}
-
-# Find the gotatun git checkout directory in CARGO_HOME.
-find_gotatun() {
-    find_git_checkout gotatun gotatun
 }
 
 # ============================================================================
@@ -429,11 +399,6 @@ coarsetime = { path = \"$coarsetime_dir\" }
 prometheus = { path = \"$prometheus_dir\" }
 boringtun = { path = \"$boringtun_dir\" }
 opentelemetry_sdk = { path = \"$otel_sdk_dir\" }"
-
-        # gotatun: git dependency — patch in-place in git checkout
-        local gotatun_dir
-        gotatun_dir=$(find_gotatun)
-        patch_gotatun "$gotatun_dir"
 
         # nym crates: git dependency — patch in-place in git checkout
         local nym_dir
