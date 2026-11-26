@@ -1078,6 +1078,13 @@ impl Coalescer {
 }
 
 #[cfg(test)]
+mod kernel;
+#[cfg(test)]
+mod packets;
+#[cfg(test)]
+mod randomized;
+
+#[cfg(test)]
 mod tests {
     use gotatun::packet::PacketBufPool;
 
