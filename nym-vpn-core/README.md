@@ -66,7 +66,7 @@ cargo build --release
 ```
 
 For cross-compiling to OpenWrt targets, see the build scripts under `scripts/` and
-`docker/tier3-musl/` in the repository root.
+`docker/` in the repository root.
 
 ## Offline monitoring
 

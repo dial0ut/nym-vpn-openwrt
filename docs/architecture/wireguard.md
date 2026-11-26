@@ -54,5 +54,5 @@ Packet processing moves out of the kernel, adding context switches per packet. `
 On a router the trade is worth it: one toolchain, every device supported, obfuscation possible.
 
 Targets without 64-bit atomics (mips, armv5te) need build-time patches from
-`docker/tier3-musl/patch-crates.sh`: `portable-atomic` for the `AtomicU64` usage of some crates.
+`docker/patch-crates.sh`: `portable-atomic` for the `AtomicU64` usage of some crates.
 gotatun brings its own since 0.10.3. armv7 and i686 build unpatched.

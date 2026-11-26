@@ -96,7 +96,7 @@ cd "$BUILD_DIR/nym-vpn-core"
 #   - coarsetime: Use portable-atomic for AtomicU64 (32-bit targets only)
 #   - prometheus: Use portable-atomic for AtomicU64/AtomicI64 (32-bit targets only)
 
-PATCH_SCRIPT="$BUILD_DIR/docker/tier3-musl/patch-crates.sh"
+PATCH_SCRIPT="$BUILD_DIR/docker/patch-crates.sh"
 log_info "Fetching dependencies..."
 cargo fetch --target="${TARGET}"
 

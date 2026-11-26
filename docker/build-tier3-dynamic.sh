@@ -79,7 +79,7 @@ log_info "Source copied to $BUILD_DIR"
 # Step 2: Build nym-vpn
 cd "$BUILD_DIR/nym-vpn-core"
 
-PATCH_SCRIPT="$BUILD_DIR/docker/tier3-musl/patch-crates.sh"
+PATCH_SCRIPT="$BUILD_DIR/docker/patch-crates.sh"
 log_info "Fetching dependencies..."
 cargo fetch --target="${TARGET}"
 

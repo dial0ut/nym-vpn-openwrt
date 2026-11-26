@@ -109,7 +109,7 @@ jobs:
           - arch: armv7
             target: armv7-unknown-linux-musleabihf
             image: messense/rust-musl-cross:armv7-musleabihf@sha256:714d7529ed9098699cc13abade83c565e6a946e53975c108089a8cd3b43cb871
-          # Tier 3: images built from docker/tier3-musl/
+          # Tier 3: images built from docker/
           - arch: mipsel
             target: mipsel-unknown-linux-musl
             dockerfile: Dockerfile.mipsel
@@ -150,9 +150,9 @@ jobs:
           source scripts/versions.sh
           docker build \
             --build-arg RUST_NIGHTLY="$RUST_NIGHTLY" \
-            -f "docker/tier3-musl/$DOCKERFILE" \
+            -f "docker/$DOCKERFILE" \
             -t "nym-musl-cross:$ARCH" \
-            docker/tier3-musl/
+            docker/
 
       - name: Build
         env:
