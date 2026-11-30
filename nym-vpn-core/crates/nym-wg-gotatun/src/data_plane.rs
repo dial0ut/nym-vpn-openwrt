@@ -14,7 +14,7 @@
 //! therefore stay bursts all the way to the interface, which is what lets
 //! segments be merged there.
 
-use std::{future::Future, io, sync::mpsc};
+use std::{future::Future, io, sync::mpsc, time::Duration};
 
 use tokio::{runtime::Handle, sync::oneshot};
 
@@ -76,6 +76,18 @@ impl DataPlane {
             Err(err) => std::panic::resume_unwind(err.into_panic()),
         }
     }
+
+    /// Like [`Self::run`], but waits no longer than `limit` for the output.
+    ///
+    /// `None` means `future` is still running. It goes on until it
+    /// finishes or the thread stops, whichever comes first.
+    pub(crate) async fn run_within<F>(&self, limit: Duration, future: F) -> Option<F::Output>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        tokio::time::timeout(limit, self.run(future)).await.ok()
+    }
 }
 
 #[cfg(test)]
@@ -99,6 +111,18 @@ mod tests {
             })
             .await;
         assert_eq!(spawned.as_deref(), Some("test-plane"));
+    }
+
+    #[tokio::test]
+    async fn waits_no_longer_than_it_is_told() {
+        let plane = DataPlane::start("test-plane").unwrap();
+        let limit = std::time::Duration::from_millis(50);
+
+        assert_eq!(plane.run_within(limit, async { 7 }).await, Some(7));
+        let stuck = plane.run_within(limit, std::future::pending::<()>()).await;
+        assert_eq!(stuck, None);
+        // The thread is still there for the next one.
+        assert_eq!(plane.run_within(limit, async { 8 }).await, Some(8));
     }
 
     #[tokio::test]
