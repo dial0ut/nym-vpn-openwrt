@@ -14,7 +14,7 @@
 //! therefore stay bursts all the way to the interface, which is what lets
 //! segments be merged there.
 
-use std::{future::Future, io};
+use std::{future::Future, io, sync::mpsc, time::Duration};
 
 use tokio::{runtime::Handle, sync::oneshot};
 
@@ -27,20 +27,34 @@ pub(crate) struct DataPlane {
 
 impl DataPlane {
     pub(crate) fn start(thread_name: &str) -> io::Result<Self> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
-        let handle = runtime.handle().clone();
         let (stop, stopped) = oneshot::channel::<()>();
+        let (started, handle) = mpsc::channel();
 
+        // The runtime is built on its thread: a runtime dropped where the
+        // caller runs, as a thread that fails to start would drop it,
+        // panics there.
         std::thread::Builder::new()
             .name(thread_name.to_owned())
             .spawn(move || {
+                let runtime = match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(runtime) => runtime,
+                    Err(err) => {
+                        let _ = started.send(Err(err));
+                        return;
+                    }
+                };
+                let _ = started.send(Ok(runtime.handle().clone()));
                 // Ends when the sender is dropped.
                 let _ = runtime.block_on(stopped);
                 runtime.shutdown_background();
             })?;
 
+        let handle = handle
+            .recv()
+            .map_err(|_| io::Error::other("the device thread ended as it started"))??;
         Ok(Self {
             handle,
             _stop: stop,
@@ -50,7 +64,8 @@ impl DataPlane {
     /// Runs `future` on the thread and returns its output.
     ///
     /// Everything `future` spawns, and every socket or device it opens,
-    /// belongs to this thread too.
+    /// belongs to this thread too. What it is handed stays with the runtime
+    /// that opened it.
     pub(crate) async fn run<F>(&self, future: F) -> F::Output
     where
         F: Future + Send + 'static,
@@ -60,6 +75,18 @@ impl DataPlane {
             Ok(output) => output,
             Err(err) => std::panic::resume_unwind(err.into_panic()),
         }
+    }
+
+    /// Like [`Self::run`], but waits no longer than `limit` for the output.
+    ///
+    /// `None` means `future` is still running. It goes on until it
+    /// finishes or the thread stops, whichever comes first.
+    pub(crate) async fn run_within<F>(&self, limit: Duration, future: F) -> Option<F::Output>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        tokio::time::timeout(limit, self.run(future)).await.ok()
     }
 }
 
@@ -84,6 +111,18 @@ mod tests {
             })
             .await;
         assert_eq!(spawned.as_deref(), Some("test-plane"));
+    }
+
+    #[tokio::test]
+    async fn waits_no_longer_than_it_is_told() {
+        let plane = DataPlane::start("test-plane").unwrap();
+        let limit = std::time::Duration::from_millis(50);
+
+        assert_eq!(plane.run_within(limit, async { 7 }).await, Some(7));
+        let stuck = plane.run_within(limit, std::future::pending::<()>()).await;
+        assert_eq!(stuck, None);
+        // The thread is still there for the next one.
+        assert_eq!(plane.run_within(limit, async { 8 }).await, Some(8));
     }
 
     #[tokio::test]

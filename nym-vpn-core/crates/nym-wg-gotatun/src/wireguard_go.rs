@@ -3,8 +3,8 @@
 
 //! WireGuard tunnel implementation backed by gotatun (pure Rust).
 //!
-//! This module provides the same `Tunnel` API as `nym-wg-go::wireguard_go`
-//! but uses gotatun instead of wireguard-go + CGo FFI.
+//! The `Tunnel` here stands where `nym-wg-go::wireguard_go` stands upstream,
+//! with gotatun in place of wireguard-go and CGo.
 
 use std::{fmt, sync::Arc, time::Duration};
 
@@ -29,6 +29,9 @@ use crate::{
 /// which are far too small on OpenWrt (`net.core.{r,w}mem_default`). The
 /// kernel clamps to `{r,w}mem_max`, as it did before.
 const UDP_SOCKET_BUFFER_SIZE: usize = 7 * 1024 * 1024;
+
+/// How long a device gets to stop. Stopping takes milliseconds.
+const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Handshake-initiation retransmit range forced on every peer, replacing the
 /// stock `REKEY_TIMEOUT` (5s) + jitter.
@@ -262,7 +265,18 @@ impl Tunnel {
         tracing::info!("Stopping gotatun WireGuard tunnel");
         let device = self.device.write().await.take();
         match device {
-            Some(device) => self.plane.run(device.stop()).await,
+            Some(device) => {
+                // A device whose partner died earlier may never get to
+                // stop: one of its tasks waits on the link while it holds
+                // the lock that stopping needs. It ends with its thread.
+                let stopped = self.plane.run_within(STOP_TIMEOUT, device.stop()).await;
+                if stopped.is_none() {
+                    tracing::warn!(
+                        "gotatun device did not stop within {STOP_TIMEOUT:?}; \
+                         it ends with its thread"
+                    );
+                }
+            }
             None => tracing::debug!("gotatun device already stopped"),
         }
     }

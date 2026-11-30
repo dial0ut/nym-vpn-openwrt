@@ -15,11 +15,13 @@
 //! Datagrams from the exit endpoint go to the exit device, everything else
 //! goes to the interface, and packets from both are sent out.
 //!
-//! gotatun's channel ends panic when the other end is gone: a sender without
-//! its receiver, a receiver without its senders. Every end here therefore
-//! holds the whole link, so no order of stopping or dropping the two devices
-//! can leave one end without the other. A device that outlives its partner
-//! sees a link that is silent, not one that is closed.
+//! gotatun's channel ends fail when the other end is gone, a sender without
+//! its receiver or a receiver without its senders, and a device takes that
+//! for a fatal error. Every end here therefore holds the whole link, so no
+//! order of stopping or dropping the two devices can leave one end without
+//! the other. A device that outlives its partner sees a link that is
+//! silent, not one that is closed: nothing drains what it sends, and once
+//! the link is full its sends wait. `Tunnel::stop` allows for that.
 
 use std::{
     io,
@@ -275,7 +277,7 @@ mod tests {
         udp::{UdpRecv, UdpSend, UdpTransportFactory, UdpTransportFactoryParams},
     };
 
-    use super::{ExitUdpFactory, Link, TwoHopLink, is_udp_from};
+    use super::{ExitUdpFactory, LINK_CAPACITY, Link, TwoHopLink, is_udp_from};
 
     const EXIT_V4: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 7);
     const EXIT_PORT: u16 = 51822;
@@ -331,7 +333,7 @@ mod tests {
     }
 
     /// The exit device keeps receiving after the entry device is gone: its
-    /// receiver must wait, where gotatun's own would panic.
+    /// receiver must wait, where gotatun's own would fail.
     #[tokio::test]
     async fn exit_outlives_the_entry_device() {
         let link = link();
@@ -354,8 +356,29 @@ mod tests {
         exit_tx.send_to(datagram, exit()).await.unwrap();
     }
 
+    /// Nothing drains the link once the entry device is gone, so a full link
+    /// makes the exit device wait. That is why stopping a device has a
+    /// time limit.
+    #[tokio::test]
+    async fn a_link_nobody_drains_makes_its_sender_wait() {
+        let link = link();
+        let mut exit_udp = ExitUdpFactory {
+            link: Arc::clone(&link),
+        };
+        let (exit_tx, _exit_rx) = exit_udp.bind(&bind_params()).await.unwrap();
+        drop(link);
+
+        let datagram = || gotatun::packet::Packet::from_bytes(BytesMut::from(&[0u8; 32][..]));
+        for _ in 0..LINK_CAPACITY {
+            exit_tx.send_to(datagram(), exit()).await.unwrap();
+        }
+        let one_more = exit_tx.send_to(datagram(), exit());
+        let waited = tokio::time::timeout(Duration::from_millis(50), one_more).await;
+        assert!(waited.is_err(), "the send should wait, not fail or finish");
+    }
+
     /// The entry device keeps delivering after the exit device is gone: its
-    /// send must succeed, where gotatun's own would panic.
+    /// send must succeed, where gotatun's own would fail.
     #[tokio::test]
     async fn entry_outlives_the_exit_device() {
         let link = link();
