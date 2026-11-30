@@ -213,9 +213,10 @@ impl<S: UdpSend> UdpSend for AmneziaSend<S> {
             let msg_type = read_header(data, 0);
             match msg_type {
                 WG_INIT | WG_RESPONSE => {
-                    // Remove from batch — needs individual handling
-                    handshake_packets.push(packets.swap_remove(i));
-                    // Don't increment i — swap_remove moved the last element here
+                    // Remove from batch — needs individual handling. The
+                    // packets behind it keep their order.
+                    handshake_packets.push(packets.remove(i));
+                    // Don't increment i — the next packet moved here
                 }
                 WG_COOKIE => {
                     packets[i].0.buf_mut()[..4].copy_from_slice(&params.h3.to_le_bytes());
@@ -311,9 +312,10 @@ impl<R: UdpRecv> UdpRecv for AmneziaRecv<R> {
     /// batching from the inner transport.
     ///
     /// Receives a batch from the inner transport, then filters and deobfuscates
-    /// each packet in-place. Junk packets are discarded. If the entire batch
-    /// was junk (unlikely in steady state), falls back to single recv_from to
-    /// ensure at least one valid packet is returned.
+    /// each packet in-place. Junk packets are discarded; a batch of nothing
+    /// but junk comes back empty, which the caller takes. Reading a single
+    /// packet to fill it would be wrong on a socket with receive offload,
+    /// where one read can hold many packets.
     async fn recv_many_from(
         &mut self,
         recv_buf: &mut Self::RecvManyBuf,
@@ -335,13 +337,6 @@ impl<R: UdpRecv> UdpRecv for AmneziaRecv<R> {
             if let Some(result) = deobfuscate_packet(packet, addr, params) {
                 packets.push(result);
             }
-        }
-
-        // If the entire batch was junk, we must return at least one valid packet
-        // to satisfy the caller's contract. Fall back to single-packet recv loop.
-        if packets.is_empty() {
-            let (packet, addr) = self.recv_from(pool).await?;
-            packets.push((packet, addr));
         }
 
         Ok(())
@@ -614,5 +609,183 @@ mod tests {
         let restored = remap_header_copy(&remapped, WG_DATA);
         assert_eq!(read_header(&restored, 0), WG_DATA);
         assert_eq!(restored[20], 0xFF);
+    }
+
+    /// An inner transport: remembers what is sent through it and hands out
+    /// the batches it was given.
+    #[derive(Clone, Default)]
+    struct Recorder {
+        sent: Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+        incoming: Arc<std::sync::Mutex<Vec<Vec<Vec<u8>>>>>,
+    }
+
+    impl Recorder {
+        fn sent(&self) -> Vec<Vec<u8>> {
+            self.sent.lock().unwrap().clone()
+        }
+    }
+
+    impl UdpSend for Recorder {
+        type SendManyBuf = ();
+
+        async fn send_to(&self, packet: Packet, _destination: SocketAddr) -> io::Result<()> {
+            self.sent.lock().unwrap().push(packet.to_vec());
+            Ok(())
+        }
+
+        fn max_number_of_packets_to_send(&self) -> usize {
+            64
+        }
+
+        async fn send_many_to(
+            &self,
+            _send_buf: &mut (),
+            packets: &mut Vec<(Packet, SocketAddr)>,
+        ) -> io::Result<()> {
+            let mut sent = self.sent.lock().unwrap();
+            sent.extend(packets.drain(..).map(|(packet, _)| packet.to_vec()));
+            Ok(())
+        }
+    }
+
+    impl UdpRecv for Recorder {
+        type RecvManyBuf = ();
+
+        async fn recv_from(
+            &mut self,
+            _pool: &mut PacketBufPool,
+        ) -> io::Result<(Packet, SocketAddr)> {
+            // As on a socket with receive offload, where one read can hold
+            // many packets.
+            panic!("a single read on a transport that hands out batches");
+        }
+
+        async fn recv_many_from(
+            &mut self,
+            _recv_buf: &mut (),
+            _pool: &mut PacketBufPool,
+            packets: &mut Vec<(Packet, SocketAddr)>,
+        ) -> io::Result<()> {
+            let batch = self.incoming.lock().unwrap().remove(0);
+            packets.extend(
+                batch
+                    .into_iter()
+                    .map(|bytes| (Packet::from_bytes(BytesMut::from(&bytes[..])), peer())),
+            );
+            Ok(())
+        }
+    }
+
+    fn peer() -> SocketAddr {
+        "203.0.113.7:51822".parse().unwrap()
+    }
+
+    fn params() -> Option<Arc<AmneziaParams>> {
+        Some(Arc::new(AmneziaParams {
+            h1: 1001,
+            h2: 1002,
+            h3: 1003,
+            h4: 1004,
+            s1: 0,
+            s2: 0,
+            jc: 2,
+            jmin: 40,
+            jmax: 70,
+        }))
+    }
+
+    /// A WireGuard message of `kind`, `len` bytes long, marked to tell it
+    /// from the others.
+    fn message(kind: i32, len: usize, mark: u8) -> Vec<u8> {
+        let mut bytes = vec![mark; len];
+        bytes[..4].copy_from_slice(&kind.to_le_bytes());
+        bytes
+    }
+
+    fn outgoing(messages: &[Vec<u8>]) -> Vec<(Packet, SocketAddr)> {
+        messages
+            .iter()
+            .map(|bytes| (Packet::from_bytes(BytesMut::from(&bytes[..])), peer()))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn data_keeps_its_order_around_a_handshake() {
+        let inner = Recorder::default();
+        let send = AmneziaSend::new(inner.clone(), params());
+
+        let mut batch = outgoing(&[
+            message(WG_DATA, 100, 1),
+            message(WG_INIT, WG_INIT_SIZE, 9),
+            message(WG_DATA, 100, 2),
+            message(WG_DATA, 100, 3),
+            message(WG_DATA, 100, 4),
+        ]);
+        send.send_many_to(&mut (), &mut batch).await.unwrap();
+
+        let sent = inner.sent();
+        // The data first, under its new header and in the order it came.
+        let data: Vec<u8> = sent
+            .iter()
+            .filter(|packet| read_header(packet, 0) == 1004)
+            .map(|packet| packet[4])
+            .collect();
+        assert_eq!(data, [1, 2, 3, 4]);
+        assert_eq!(
+            sent[..4].iter().map(|packet| packet[4]).collect::<Vec<_>>(),
+            data
+        );
+        // Then the junk, and the handshake under its new header.
+        assert_eq!(sent.len(), 4 + 2 + 1);
+        assert!(
+            sent[4..6]
+                .iter()
+                .all(|junk| (40..=70).contains(&junk.len()))
+        );
+        assert_eq!(read_header(&sent[6], 0), 1001);
+        assert_eq!(sent[6].len(), WG_INIT_SIZE);
+    }
+
+    #[tokio::test]
+    async fn a_received_batch_loses_its_junk_and_its_disguise() {
+        let inner = Recorder::default();
+        inner.incoming.lock().unwrap().push(vec![
+            message(1004, 100, 1),
+            vec![0xee; 57],
+            message(1002, WG_RESPONSE_SIZE, 2),
+            message(1004, 100, 3),
+        ]);
+        let mut recv = AmneziaRecv::new(inner, params());
+
+        let mut pool = PacketBufPool::new(1);
+        let mut packets = Vec::new();
+        recv.recv_many_from(&mut (), &mut pool, &mut packets)
+            .await
+            .unwrap();
+
+        let kinds: Vec<(i32, u8)> = packets
+            .iter()
+            .map(|(packet, _)| (read_header(packet, 0), packet[4]))
+            .collect();
+        assert_eq!(kinds, [(WG_DATA, 1), (WG_RESPONSE, 2), (WG_DATA, 3)]);
+    }
+
+    #[tokio::test]
+    async fn a_batch_of_nothing_but_junk_comes_back_empty() {
+        let inner = Recorder::default();
+        inner
+            .incoming
+            .lock()
+            .unwrap()
+            .push(vec![vec![0xee; 57], vec![0xdd; 300], vec![1, 2]]);
+        let mut recv = AmneziaRecv::new(inner, params());
+
+        let mut pool = PacketBufPool::new(1);
+        let mut packets = Vec::new();
+        // No single read to fill the batch: the recorder panics on one.
+        recv.recv_many_from(&mut (), &mut pool, &mut packets)
+            .await
+            .unwrap();
+        assert!(packets.is_empty());
     }
 }
