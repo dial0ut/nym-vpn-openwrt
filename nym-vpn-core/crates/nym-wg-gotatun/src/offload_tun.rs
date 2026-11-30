@@ -389,14 +389,17 @@ struct WriteStats {
     writes: u64,
     /// Packets of frames the interface did not take.
     refused: u64,
+    /// A refused merged frame was reported.
+    warned: bool,
 }
 
 impl WriteStats {
     /// Counts the packets of a frame the interface did not take.
     fn refused(&mut self, packets: usize, err: &io::Error) {
-        // A merged frame the kernel refuses is one this code built wrongly
-        // for it, and the next will be too: said once, where it is seen.
-        if packets > 1 && self.refused == 0 {
+        // A refused merged frame takes all its packets with it, and the
+        // next is likely to go the same way: said once, where it is seen.
+        if packets > 1 && !self.warned {
+            self.warned = true;
             tracing::warn!(
                 "The tunnel interface refused a frame of {packets} merged packets: {err}"
             );
