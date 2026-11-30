@@ -3,8 +3,9 @@
 
 //! Pure-Rust WireGuard backend for nym-vpn, powered by gotatun.
 //!
-//! This crate provides the same public API surface as `nym-wg-go` but uses
-//! gotatun (a pure-Rust WireGuard implementation) instead of wireguard-go + CGo FFI.
+//! Upstream NymVPN drives wireguard-go through `nym-wg-go`. This crate takes
+//! its place with gotatun, a WireGuard implementation in Rust, so that no Go
+//! toolchain and no CGo are needed.
 
 #[cfg(feature = "amnezia")]
 pub mod amnezia;

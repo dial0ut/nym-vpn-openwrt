@@ -3,8 +3,8 @@
 
 //! WireGuard tunnel implementation backed by gotatun (pure Rust).
 //!
-//! This module provides the same `Tunnel` API as `nym-wg-go::wireguard_go`
-//! but uses gotatun instead of wireguard-go + CGo FFI.
+//! The `Tunnel` here stands where `nym-wg-go::wireguard_go` stands upstream,
+//! with gotatun in place of wireguard-go and CGo.
 
 use std::{fmt, sync::Arc, time::Duration};
 
