@@ -62,6 +62,9 @@ the GitHub release notes.
   per hop when a tunnel starts; it takes them as traffic needs them and
   keeps them. After 200 Mbit/s of downloads with an upload alongside, the
   same router held 51 MB. Speed and CPU use are unchanged.
+- The daemon keeps each gateway of the directory in memory once. It kept a
+  copy per list (WireGuard, mixnet entry, mixnet exit), and most gateways
+  are in all three.
 - The WireGuard tunnel uses one UDP socket for IPv4 and IPv6 where it used
   one for each.
 - The first connection after updating can take up to half a minute longer,

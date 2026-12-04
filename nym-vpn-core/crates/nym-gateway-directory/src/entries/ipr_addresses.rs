@@ -6,7 +6,7 @@ use nym_validator_client::models::described::v1::NymNodeDataV1;
 
 use crate::{Error, error::Result};
 
-#[derive(Debug, Copy, Clone)]
+#[derive(Debug, Copy, Clone, PartialEq)]
 pub struct IpPacketRouterAddress(Recipient);
 
 impl IpPacketRouterAddress {

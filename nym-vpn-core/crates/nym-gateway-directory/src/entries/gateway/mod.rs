@@ -18,10 +18,11 @@ use nym_vpn_api_client::{
 };
 use rand::seq::IteratorRandom;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fmt,
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
     str::FromStr,
+    sync::Arc,
 };
 use typed_builder::TypedBuilder;
 
@@ -34,7 +35,7 @@ pub type NymNode = Gateway;
 
 pub const COUNTRY_WITH_REGION_SELECTOR: &str = "US";
 
-#[derive(Clone, Debug, TypedBuilder)]
+#[derive(Clone, Debug, PartialEq, TypedBuilder)]
 pub struct Gateway {
     pub identity: NodeIdentity,
     #[builder(default="".to_owned())]
@@ -708,12 +709,38 @@ pub type NymNodeList = GatewayList;
 pub struct GatewayList {
     /// If None, then the list contains mixed types.
     gw_type: Option<GatewayType>,
-    gateways: Vec<Gateway>,
+    // Shared, so that lists holding the same gateway can hold one copy of it
+    // (see `share_gateways_with`) and cloning a list copies no gateway.
+    gateways: Vec<Arc<Gateway>>,
 }
 
 impl GatewayList {
     pub fn new(gw_type: Option<GatewayType>, gateways: Vec<Gateway>) -> Self {
-        GatewayList { gw_type, gateways }
+        GatewayList {
+            gw_type,
+            gateways: gateways.into_iter().map(Arc::new).collect(),
+        }
+    }
+
+    /// Replace every gateway that is equal to one in `others` with that
+    /// list's copy. The directory serves most gateways in several lists, so
+    /// lists kept side by side would otherwise each hold their own copy.
+    pub fn share_gateways_with<'a>(&mut self, others: impl IntoIterator<Item = &'a GatewayList>) {
+        let mut known: HashMap<[u8; 32], Vec<&Arc<Gateway>>> = HashMap::new();
+        for gateway in others.into_iter().flat_map(|list| &list.gateways) {
+            known
+                .entry(gateway.identity.to_bytes())
+                .or_default()
+                .push(gateway);
+        }
+        for gateway in &mut self.gateways {
+            let same = known
+                .get(&gateway.identity.to_bytes())
+                .and_then(|copies| copies.iter().find(|copy| ***copy == *gateway));
+            if let Some(copy) = same {
+                *gateway = Arc::clone(copy);
+            }
+        }
     }
 
     // Returns a list of all locations of the gateways, including duplicates
@@ -742,7 +769,7 @@ impl GatewayList {
         self.gateways
             .iter()
             .filter(|gateway| gateway.matches_all_filters(self.gw_type, filters))
-            .cloned()
+            .map(|gateway| Gateway::clone(gateway))
             .collect()
     }
 
@@ -751,6 +778,7 @@ impl GatewayList {
         self.gateways
             .iter()
             .find(|node| &node.identity() == identity)
+            .map(Arc::as_ref)
     }
 
     pub fn gateway_with_identity(&self, identity: &NodeIdentity) -> Option<&Gateway> {
@@ -806,7 +834,7 @@ impl GatewayList {
     }
 
     pub fn into_inner(self) -> Vec<Gateway> {
-        self.gateways
+        self.into_iter().collect()
     }
 
     /// Find an entry gateway that matches `entry_point`.
@@ -1106,10 +1134,10 @@ impl GatewayList {
 
 impl IntoIterator for GatewayList {
     type Item = Gateway;
-    type IntoIter = std::vec::IntoIter<Self::Item>;
+    type IntoIter = std::iter::Map<std::vec::IntoIter<Arc<Gateway>>, fn(Arc<Gateway>) -> Gateway>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.gateways.into_iter()
+        self.gateways.into_iter().map(Arc::unwrap_or_clone)
     }
 }
 
