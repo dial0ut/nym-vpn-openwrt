@@ -470,13 +470,22 @@ impl GatewayCache {
         match result {
             Ok(refreshed_gateways) => {
                 tracing::debug!("Refreshed gateways for {gw_type:?} in the background");
-                self.cached_gateways
-                    .insert(gw_type, (refreshed_gateways, Instant::now()));
+                self.store_gateways(gw_type, refreshed_gateways);
             }
             Err(err) => {
                 tracing::debug!("Failed to refresh gateways for {gw_type:?}: {err}");
             }
         }
+    }
+
+    /// Cache a freshly fetched list. The directory serves most gateways in
+    /// all three lists, so the new list takes over the copies the cached
+    /// lists already hold of every gateway it has unchanged.
+    fn store_gateways(&mut self, gw_type: GatewayType, mut gateways: GatewayList) -> &GatewayList {
+        gateways.share_gateways_with(self.cached_gateways.values().map(|(list, _)| list));
+        self.cached_gateways
+            .insert(gw_type, (gateways, Instant::now()));
+        &self.cached_gateways[&gw_type].0
     }
 
     /// Abandon in-flight background fetches, so one made with a replaced
@@ -510,8 +519,7 @@ impl GatewayCache {
                 Ok((gw_type, r)) => match r {
                     Ok(refreshed_gateways) => {
                         tracing::debug!("Refreshed gateways for {gw_type:?}");
-                        self.cached_gateways
-                            .insert(gw_type, (refreshed_gateways, Instant::now()));
+                        self.store_gateways(gw_type, refreshed_gateways);
                     }
                     Err(err) => {
                         tracing::debug!("Failed to refresh gateways for {gw_type:?}: {err}");
@@ -577,10 +585,7 @@ impl GatewayCache {
             started.elapsed()
         );
 
-        self.cached_gateways
-            .insert(gw_type, (refreshed_gateways.clone(), Instant::now()));
-
-        Ok(refreshed_gateways)
+        Ok(self.store_gateways(gw_type, refreshed_gateways).clone())
     }
 
     async fn lookup_gateways(&mut self, gw_type: GatewayType) -> Result<GatewayList> {

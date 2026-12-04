@@ -351,7 +351,7 @@ pub struct DVpnGatewayPerformance {
 }
 
 /// Stake backing a node, in unym.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct NodeStaking {
     // delegations + bond
     pub total_stake: u128,
@@ -362,7 +362,7 @@ pub struct NodeStaking {
 }
 
 /// The node family (operator group) a node has declared membership of.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct NodeFamily {
     pub id: u32,
     pub name: String,
@@ -424,7 +424,7 @@ pub struct Authenticator {
     pub address: String,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct BridgeInformation {
     pub version: String,
     pub transports: Vec<BridgeParameters>,
@@ -442,14 +442,14 @@ impl BridgeInformation {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "transport_type", content = "args")]
 #[serde(rename_all = "snake_case")]
 pub enum BridgeParameters {
     QuicPlain(QuicClientOptions),
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct QuicClientOptions {
     /// Address describing the remote transport server. This is a vec to support multiple addresses
     /// so as to support both IPv4 and IPv6. These addresses are meant to describe a single bridge

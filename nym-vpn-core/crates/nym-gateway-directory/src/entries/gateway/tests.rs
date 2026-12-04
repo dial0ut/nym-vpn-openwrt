@@ -591,3 +591,40 @@ fn create_response_nym_gateway(
         family_data: None,
     }
 }
+
+#[test]
+fn lists_share_equal_gateways_only() {
+    const A: &str = "7CWjY3QFoA9dgE535u9bQiXCfzgMZvSpJu842GA1Wn42";
+    const B: &str = "DpB3cHAchJiNBQi5FrZx2csXb1mrHkpYh9Wzf8Rjsuko";
+    const C: &str = "2RvSCqsnWk6WqroQg9Jg3ZzWEePnDZrZgNqCYdC6rDJt";
+
+    let wg = GatewayList::new(
+        Some(GatewayType::Wg),
+        vec![
+            create_test_gateway(A, "US", ScoreValue::High),
+            create_test_gateway(B, "DE", ScoreValue::High),
+        ],
+    );
+    let mut entry = GatewayList::new(
+        Some(GatewayType::MixnetEntry),
+        vec![
+            create_test_gateway(A, "US", ScoreValue::High),
+            // Same gateway, scored differently in this list
+            create_test_gateway(B, "DE", ScoreValue::Low),
+            create_test_gateway(C, "FR", ScoreValue::High),
+        ],
+    );
+    let before = entry.clone().into_inner();
+
+    entry.share_gateways_with([&wg]);
+
+    let shared: Vec<bool> = entry
+        .gateways
+        .iter()
+        .map(|gateway| wg.gateways.iter().any(|other| Arc::ptr_eq(gateway, other)))
+        .collect();
+    assert_eq!(shared, [true, false, false]);
+    // Sharing changes where a gateway is stored, never what the list says
+    assert_eq!(entry.into_inner(), before);
+    assert_eq!(wg.len(), 2);
+}

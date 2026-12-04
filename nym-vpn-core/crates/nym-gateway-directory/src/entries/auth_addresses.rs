@@ -5,7 +5,7 @@ use nym_sdk::mixnet::Recipient;
 
 use crate::{Error, error::Result};
 
-#[derive(Debug, Copy, Clone)]
+#[derive(Debug, Copy, Clone, PartialEq)]
 pub struct AuthAddress(Recipient);
 
 impl AuthAddress {
