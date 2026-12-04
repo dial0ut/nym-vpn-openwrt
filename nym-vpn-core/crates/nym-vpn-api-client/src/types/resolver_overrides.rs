@@ -155,6 +155,7 @@ mod test {
     }
 
     #[tokio::test]
+    #[ignore = "resolves public hostnames over the network"]
     async fn get_overrides_for_url_set() -> Result<(), VpnApiClientError> {
         let urls: Vec<Url> = vec![
             Url::new("https://nymvpn.com", None).unwrap(),
@@ -173,6 +174,7 @@ mod test {
     }
 
     #[tokio::test]
+    #[ignore = "resolves public hostnames over the network"]
     async fn overrides_return_error() -> Result<(), VpnApiClientError> {
         let urls: Vec<Url> = vec![
             Url::new("https://nymvpn.com", None).unwrap(),
