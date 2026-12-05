@@ -556,7 +556,18 @@ async fn path_change_restarts_the_sync_in_flight() -> anyhow::Result<()> {
             .await,
         Ok(())
     );
-    // The tunnel came up while the health check was in flight.
+    // The tunnel came up while the health check was in flight: wait for the
+    // request to reach the server, or the restart beats it there and only
+    // one request is ever sent.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while health_requests(&test_bench.vpn_api_server.received_requests().await.unwrap())
+            == before
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the refresh sends a health request");
     assert_eq!(
         test_bench.command_sender.set_resolver_overrides(None).await,
         Ok(())
