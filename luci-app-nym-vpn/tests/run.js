@@ -756,6 +756,24 @@ async function scenarioDisconnectAndCancel() {
   check(q(t, '.nym-uptime span').textContent === '--:--', 'uptime reset');
   check(qa(t, '.nym-gateway-empty').length === 2, 'gateway panels cleared');
 
+  // A page opened while connected (or connecting) never showed its pickers:
+  // they fill from the daemon now, and Connect finds a choice.
+  const saved = { entry_type: 'country', entry_country: 'DE', exit_type: 'country', exit_country: 'FR' };
+  for (const from of [CONNECTED, { state: 'connecting' }]) {
+    let now = from;
+    const tr = setup({ init: baseInit({ status: from }), rpc: {
+      status: () => now, gateway_get: saved, gateway_list_full: { gateways: GATEWAYS },
+      disconnect: () => { now = { state: 'disconnected' }; return { success: true }; },
+      connect: () => { now = CONNECTED; return { success: true }; } } });
+    await sleep(20);
+    actionBtn(tr).click();
+    await sleep(500);
+    check(countrySel(tr, 'entry').value === 'DE' && countrySel(tr, 'exit').value === 'FR', 'opened while ' + from.state + ', then disconnected: pickers show the saved pair');
+    actionBtn(tr).click();
+    await sleep(100);
+    check(callsTo(tr, 'connect').length === 1 && !toasts(tr).some((m) => /select a country/i.test(m)), 'opened while ' + from.state + ': Connect works without picking again');
+  }
+
   const t2 = setup({ init: baseInit({ status: { state: 'connecting' } }), rpc: { status: { state: 'disconnected' }, disconnect: { success: true } } });
   check(actionBtn(t2).textContent === 'Cancel', 'connecting at load -> Cancel');
   actionBtn(t2).click();

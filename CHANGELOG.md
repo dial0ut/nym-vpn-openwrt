@@ -98,6 +98,9 @@ the GitHub release notes.
   entries as active but nothing applied them until the next edit. The service
   now applies the list whenever it starts, which also covers a list restored
   from a backup.
+- After disconnecting on a LuCI page that was opened while connected, the
+  gateway pickers stayed empty and **Connect** asked for a country. They show
+  the saved gateways now.
 - LuCI said mixnet routes have no connection while the VPN is disconnected;
   with the kill-switch off they use the normal connection, and the note now
   says so.
