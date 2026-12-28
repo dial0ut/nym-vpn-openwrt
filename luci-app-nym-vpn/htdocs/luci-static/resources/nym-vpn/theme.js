@@ -117,6 +117,7 @@ return baseclass.extend({
     .nym-othergw-value { font-size: 13px; color: var(--text-primary); }\
     .nym-othergw-arrow { font-size: 12px; color: var(--text-muted); }\
     .nym-othergw-summary .nym-btn { margin-left: 8px; }\
+    .nym-othergw-warning { max-width: 560px; margin: 12px auto 0; text-align: center; }\
     .nym-othergw-panel { margin-top: 16px; text-align: left; }\
     .nym-othergw-sides { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; }\
     .nym-othergw-side { min-width: 0; background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 12px; padding: 18px; }\

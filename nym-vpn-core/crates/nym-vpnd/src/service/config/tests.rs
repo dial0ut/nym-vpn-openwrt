@@ -180,6 +180,7 @@ location = "BE"
   },
   "always_on": false,
   "dual_tunnel": false,
+  "mixnet_through_fast": true,
   "mixnet_entry_point": {
     "country": {
       "two_letter_iso_country_code": "FR"
@@ -257,6 +258,7 @@ identity = [ 99, 23, 98, 234, 66, 161, 195, 63, 155, 161, 250, 207, 17, 158, 136
   },
   "always_on": false,
   "dual_tunnel": false,
+  "mixnet_through_fast": true,
   "mixnet_entry_point": "random",
   "mixnet_exit_point": "random"
 }"#;
@@ -330,6 +332,7 @@ address = [5, 56, 84, 195, 94, 238, 210, 124, 65, 143, 209, 144, 22, 255, 91, 18
   },
   "always_on": false,
   "dual_tunnel": false,
+  "mixnet_through_fast": true,
   "mixnet_entry_point": "random",
   "mixnet_exit_point": "random"
 }"#;
@@ -393,6 +396,7 @@ exit_point = "Random"
   },
   "always_on": false,
   "dual_tunnel": false,
+  "mixnet_through_fast": true,
   "mixnet_entry_point": "random",
   "mixnet_exit_point": "random"
 }"#;
@@ -463,6 +467,7 @@ async fn test_service_config_migrate_from_v1() {
   },
   "always_on": false,
   "dual_tunnel": false,
+  "mixnet_through_fast": true,
   "mixnet_entry_point": "random",
   "mixnet_exit_point": "random"
 }"#;
@@ -542,6 +547,7 @@ async fn test_service_config_migrate_from_v2() {
   },
   "always_on": false,
   "dual_tunnel": false,
+  "mixnet_through_fast": true,
   "mixnet_entry_point": "random",
   "mixnet_exit_point": "random"
 }"#;
@@ -627,6 +633,7 @@ async fn test_service_config_migrate_from_v3() {
   },
   "always_on": false,
   "dual_tunnel": false,
+  "mixnet_through_fast": true,
   "mixnet_entry_point": "random",
   "mixnet_exit_point": "random"
 }"#;
@@ -717,6 +724,7 @@ async fn test_service_config_migrate_from_v4() {
   },
   "always_on": false,
   "dual_tunnel": false,
+  "mixnet_through_fast": true,
   "mixnet_entry_point": "random",
   "mixnet_exit_point": "random"
 }"#;
@@ -813,6 +821,7 @@ async fn test_service_config_migrate_from_v5() {
   },
   "always_on": false,
   "dual_tunnel": false,
+  "mixnet_through_fast": true,
   "mixnet_entry_point": "random",
   "mixnet_exit_point": "random"
 }"#;
@@ -903,6 +912,7 @@ async fn test_service_config_migrate_from_v6() {
   },
   "always_on": false,
   "dual_tunnel": false,
+  "mixnet_through_fast": true,
   "mixnet_entry_point": {
     "country": {
       "two_letter_iso_country_code": "CH"
@@ -1129,6 +1139,7 @@ async fn test_service_config_serialize_full() {
         },
         always_on: true,
         dual_tunnel: true,
+        mixnet_through_fast: false,
     };
     run_serialize_test(config).await;
 }
@@ -1169,6 +1180,41 @@ async fn test_dual_tunnel_persists_and_reaches_the_tunnel_settings() {
         .unwrap();
     assert!(config_manager.config().dual_tunnel);
     assert!(config_manager.generate_tunnel_settings().dual_tunnel);
+}
+
+#[tokio::test]
+async fn test_mixnet_through_fast_defaults_to_on_and_persists() {
+    let temp_dir = tempdir().unwrap();
+    let network_config_path = temp_dir.path().join("tulips");
+
+    let mut config_manager = VpnServiceConfigManager::new(&network_config_path, None)
+        .await
+        .unwrap();
+    assert!(config_manager.config().mixnet_through_fast);
+    config_manager.set_mixnet_through_fast(false).await.unwrap();
+    drop(config_manager);
+
+    let config_manager = VpnServiceConfigManager::new(&network_config_path, None)
+        .await
+        .unwrap();
+    assert!(!config_manager.config().mixnet_through_fast);
+    assert!(
+        !config_manager
+            .generate_tunnel_settings()
+            .mixnet_through_fast
+    );
+    drop(config_manager);
+
+    // Written before the setting existed.
+    let path = network_config_path.join(DEFAULT_CONFIG_FILE_JSON);
+    let json = std::fs::read_to_string(&path).unwrap();
+    let without = json.replace("  \"mixnet_through_fast\": false,\n", "");
+    assert_ne!(json, without);
+    std::fs::write(&path, without).unwrap();
+    let config_manager = VpnServiceConfigManager::new(&network_config_path, None)
+        .await
+        .unwrap();
+    assert!(config_manager.config().mixnet_through_fast);
 }
 
 /// A minimal v8 file with one shared pair (pinned entry, country exit), as

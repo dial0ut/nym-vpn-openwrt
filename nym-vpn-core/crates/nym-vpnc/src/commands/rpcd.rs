@@ -48,6 +48,14 @@ pub enum Command {
 
     /// Handle one ubus call: JSON args on stdin, JSON reply on stdout
     Call { method: String },
+
+    /// Re-apply the split-tunnel list; the init script runs this around the
+    /// daemon's start
+    Sync {
+        /// Before the daemon runs: only the firewall and dnsmasq parts
+        #[arg(long)]
+        offline: bool,
+    },
 }
 
 impl Args {
@@ -65,6 +73,8 @@ impl Args {
                 let reply = dispatch_bounded(&method, &args).await;
                 println!("{}", serde_json::to_string(&reply)?);
             }
+            Command::Sync { offline: true } => split_sync_offline(),
+            Command::Sync { offline: false } => split_sync_daemon().await,
         }
         Ok(())
     }
@@ -166,7 +176,7 @@ fn method_signatures() -> Value {
         "tunnel_set": {
             "ipv6": "str", "two_hop": "str", "killswitch": "str", "legacy_split_tunnel": "str",
             "circumvention": "str", "stealth_api": "str", "gateway_independence": "str",
-            "family_reminders": "str", "always_on": "str", "loop_cover_delay": "str", "packet_delay": "str",
+            "family_reminders": "str", "always_on": "str", "mixnet_through_fast": "str", "loop_cover_delay": "str", "packet_delay": "str",
             "message_delay": "str", "disable_poisson": "str", "disable_cover": "str"
         },
         "account_get": {},
@@ -831,12 +841,15 @@ async fn status() -> Value {
     Value::Object(out)
 }
 
-/// {state: connecting, retry_attempt} or {state: up, connected_seconds,
-/// entry, exit}: the dual tunnel's mixnet side.
+/// {state: connecting, retry_attempt}, {state: not_independent, violated} or
+/// {state: up, connected_seconds, entry, exit}: the dual tunnel's mixnet side.
 async fn side_tunnel_json(client: &mut RpcClient, side_tunnel: &SideTunnelState) -> Value {
     match side_tunnel {
         SideTunnelState::Connecting { retry_attempt } => {
             json!({ "state": "connecting", "retry_attempt": retry_attempt })
+        }
+        SideTunnelState::NotIndependent { violated } => {
+            json!({ "state": "not_independent", "violated": violated })
         }
         SideTunnelState::Up(data) => {
             let mut out = serde_json::Map::new();
@@ -1252,6 +1265,10 @@ fn tunnel_flags_json(config: &VpnServiceConfig) -> serde_json::Map<String, Value
         "dual_tunnel".into(),
         json!(display_on_off(config.dual_tunnel)),
     );
+    out.insert(
+        "mixnet_through_fast".into(),
+        json!(display_on_off(config.mixnet_through_fast)),
+    );
     out
 }
 
@@ -1287,7 +1304,7 @@ fn degraded_tunnel_config(err: String) -> Value {
         "ipv6": "", "two_hop": "", "netstack": "", "lewes_protocol": "",
         "circumvention_transports": "", "killswitch": "", "legacy_split_tunnel": "",
         "stealth_api": "", "stealth_api_note": "", "gateway_independence": {},
-        "always_on": "", "dual_tunnel": "", "loop_cover_delay": "", "packet_delay": "",
+        "always_on": "", "dual_tunnel": "", "mixnet_through_fast": "", "loop_cover_delay": "", "packet_delay": "",
         "message_delay": "",
         "disable_poisson": "", "disable_cover": "",
         "raw_config": err,
@@ -1333,7 +1350,7 @@ async fn tunnel_get() -> Value {
             .join(", ")
     };
     let raw_config = format!(
-        "IPv6: {}\nTwo-hop: {}\n{}\nNetstack: {}\nCircumvention transports: {}\nKill-switch: {}\nLegacy-split-tunnel: {}\nStealth API connect: {}{}\nGateway independence: {}\nFamily reminders: {}\nAlways on: {}\nDual tunnel: {}\nInbound exemptions: {}\nMixnet traffic configuration: {}",
+        "IPv6: {}\nTwo-hop: {}\n{}\nNetstack: {}\nCircumvention transports: {}\nKill-switch: {}\nLegacy-split-tunnel: {}\nStealth API connect: {}{}\nGateway independence: {}\nFamily reminders: {}\nAlways on: {}\nDual tunnel: {}\nMixnet through fast mode: {}\nInbound exemptions: {}\nMixnet traffic configuration: {}",
         display_on_off(!config.disable_ipv6),
         display_on_off(config.enable_two_hop),
         LEWES_PROTOCOL_LINE,
@@ -1351,6 +1368,7 @@ async fn tunnel_get() -> Value {
         display_on_off(config.gateway_independence.enable_notifications),
         display_on_off(config.always_on),
         display_on_off(config.dual_tunnel),
+        display_on_off(config.mixnet_through_fast),
         inbound,
         config.mixnet_traffic,
     );
@@ -1369,6 +1387,7 @@ async fn tunnel_set(args: &Value) -> Value {
     let gateway_independence = arg_onoff(args, "gateway_independence");
     let family_reminders = arg_onoff(args, "family_reminders");
     let always_on = arg_onoff(args, "always_on");
+    let mixnet_through_fast = arg_onoff(args, "mixnet_through_fast");
     // Numeric ranges mirror the shell (and daemon-side) validation.
     let loop_cover_delay = arg_u32(args, "loop_cover_delay").filter(|v| *v <= 200);
     let packet_delay = arg_u32(args, "packet_delay").filter(|v| *v <= 200);
@@ -1391,6 +1410,7 @@ async fn tunnel_set(args: &Value) -> Value {
         && gateway_independence.is_none()
         && family_reminders.is_none()
         && always_on.is_none()
+        && mixnet_through_fast.is_none()
         && !any_mixnet
     {
         return fail("No tunnel parameters specified");
@@ -1430,6 +1450,9 @@ async fn tunnel_set(args: &Value) -> Value {
         }
         if let Some(enabled) = always_on {
             client.set_always_on(enabled).await?;
+        }
+        if let Some(enabled) = mixnet_through_fast {
+            client.set_mixnet_through_fast(enabled).await?;
         }
         if any_mixnet {
             let mut config = client.get_config().await?;
@@ -1822,11 +1845,7 @@ async fn dns_set(args: &Value) -> Value {
     if split_targets(&split_exclusions()).mixnet.clients.is_empty() {
         return ok_msg("DNS configuration updated");
     }
-    let rerendered = split_edit(|mixnet_dns| match regen_split(mixnet_dns) {
-        Ok(()) => json!({ "success": true }),
-        Err(err) => split_not_applied(&err),
-    })
-    .await;
+    let rerendered = split_edit(split_reapply).await;
     if rerendered["success"] == json!(true) {
         ok_msg("DNS configuration updated")
     } else {
@@ -2103,14 +2122,21 @@ fn logs_get(args: &Value) -> Value {
 }
 
 //-------------------------------------------------------------------------------
-// Split-tunnel exclusions (UCI `exclusion` sections): an nftables drop-in
+// Split-tunnel exclusions (UCI `exclusion` sections): an nftables table
 // marks matching packets with the bypass fwmark 0x14e, which the priority-90
 // ip rule routes out the real WAN, or, for `via mixnet`, with 0x14f, which
 // the dual tunnel's mixnet side carries and nothing else does. See
 // docs/guide/split-tunneling.md and docs/guide/dual-tunnel.md.
 //-------------------------------------------------------------------------------
 
-const SPLIT_NFT: &str = "/etc/nftables.d/30-nym-split.nft";
+/// A table of our own, not part of `inet fw4`: `fw4 restart` deletes that
+/// one, and with it the addresses dnsmasq has put into the domain sets, so a
+/// mixnet domain would take the default route until clients resolve it again.
+const SPLIT_TABLE: &str = "nym_split";
+/// fw4 loads every file here after its own table.
+const SPLIT_NFT: &str = "/usr/share/nftables.d/ruleset-post/30-nym-split.nft";
+/// The rules' place up to 1.36: inside `inet fw4`.
+const SPLIT_NFT_FW4: &str = "/etc/nftables.d/30-nym-split.nft";
 const SPLIT_MARK: &str = "0x14e";
 const MIXNET_MARK: &str = "0x14f";
 
@@ -2144,22 +2170,6 @@ impl SplitVia {
         match self {
             Self::Wan => SPLIT_MARK,
             Self::Mixnet => MIXNET_MARK,
-        }
-    }
-
-    /// The nft sets dnsmasq fills with the domains' addresses.
-    fn sets(self) -> [&'static str; 2] {
-        match self {
-            Self::Wan => ["nym_bypass4", "nym_bypass6"],
-            Self::Mixnet => ["nym_mixnet4", "nym_mixnet6"],
-        }
-    }
-
-    /// The dhcp `ipset` section that hands the domains to dnsmasq.
-    fn ipset_section(self) -> &'static str {
-        match self {
-            Self::Wan => "nym_split_ipset",
-            Self::Mixnet => "nym_mixnet_ipset",
         }
     }
 }
@@ -2198,6 +2208,24 @@ impl MixnetDns {
             dns.v6 = *v6;
         }
         dns
+    }
+
+    /// What a rendered table redirects to, for a render without the daemon
+    /// to ask.
+    fn from_rendered(nft: &str) -> Self {
+        let target = |verdict: &str| {
+            let (_, rest) = nft.split_once(verdict)?;
+            rest.split_whitespace().next()
+        };
+        let default = Self::default();
+        Self {
+            v4: target("dnat ip to ")
+                .and_then(|ip| ip.parse().ok())
+                .unwrap_or(default.v4),
+            v6: target("dnat ip6 to ")
+                .and_then(|ip| ip.parse().ok())
+                .unwrap_or(default.v6),
+        }
     }
 }
 
@@ -2392,60 +2420,100 @@ fn split_section_name(kind: &str, mac: &str, domain: &str) -> Option<String> {
     }
 }
 
-fn render_split_nft(targets: &SplitTargets, mixnet_dns: MixnetDns) -> String {
-    let mut out = String::new();
-    out.push_str("# Managed by luci-app-nym-vpn — do not edit by hand.\n");
-    out.push_str(&format!(
-        "# Marks split-tunnel carve-outs with fwmark {SPLIT_MARK} (priority-90\n"
-    ));
-    out.push_str(&format!(
-        "# ip rule routes them out the real WAN) and mixnet routes with {MIXNET_MARK}\n"
-    ));
-    out.push_str("# (the dual tunnel's mixnet side; unreachable while it is down).\n");
-    out.push_str("# Included into table inet fw4.\n");
-    for via in [SplitVia::Wan, SplitVia::Mixnet] {
-        if !targets.of(via).domains.is_empty() {
-            // Plain sets (dnsmasq adds individual host addresses as it resolves).
-            let [v4, v6] = via.sets();
-            out.push_str(&format!("set {v4} {{\n\ttype ipv4_addr\n}}\n"));
-            out.push_str(&format!("set {v6} {{\n\ttype ipv6_addr\n}}\n"));
-        }
+/// A domain route's names: its dhcp `ipset` section and the two nft sets
+/// dnsmasq fills with the domain's addresses. One pair of sets per domain, so
+/// that dropping a domain leaves the addresses of the others alone, and
+/// whichever the route, so that switching it keeps them too.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DomainSets {
+    section: String,
+    v4: String,
+    v6: String,
+}
+
+/// The `ipset` sections this bridge owns start with it.
+const DOMAIN_PREFIX: &str = "nym_dom_";
+
+impl DomainSets {
+    fn new(domain: &str) -> Result<Self, String> {
+        let id = split_section_name("domain", "", domain)
+            .and_then(|name| name.strip_prefix("dom_").map(str::to_owned))
+            .ok_or_else(|| format!("{domain}: no set name (md5sum failed)"))?;
+        let section = format!("{DOMAIN_PREFIX}{id}");
+        Ok(Self {
+            // OpenWrt's dnsmasq init reads the family off the last character.
+            v4: format!("{section}_4"),
+            v6: format!("{section}_6"),
+            section,
+        })
     }
-    out.push_str("chain nym_split {\n");
-    out.push_str("\ttype filter hook prerouting priority mangle - 1; policy accept;\n");
+}
+
+fn render_split_nft(targets: &SplitTargets, mixnet_dns: MixnetDns) -> Result<String, String> {
+    let mut sets = String::new();
+    let mut marks = String::new();
+    let mut declared: Vec<String> = Vec::new();
     // The last mark set wins: mixnet routes come last, so a device or a
     // domain on both lists stays private.
     for via in [SplitVia::Wan, SplitVia::Mixnet] {
         let routes = targets.of(via);
         let mark = via.mark();
         for mac in &routes.clients {
-            out.push_str(&format!("\tether saddr {mac} meta mark set {mark}\n"));
+            marks.push_str(&format!("\t\tether saddr {mac} meta mark set {mark}\n"));
         }
-        if !routes.domains.is_empty() {
-            let [v4, v6] = via.sets();
-            out.push_str(&format!("\tip daddr @{v4} meta mark set {mark}\n"));
-            out.push_str(&format!("\tip6 daddr @{v6} meta mark set {mark}\n"));
+        for domain in &routes.domains {
+            let DomainSets { section, v4, v6 } = DomainSets::new(domain)?;
+            if !declared.contains(&section) {
+                // Plain sets (dnsmasq adds individual host addresses as it
+                // resolves).
+                sets.push_str(&format!(
+                    "\t# {domain}\n\tset {v4} {{\n\t\ttype ipv4_addr\n\t}}\n\tset {v6} \
+                     {{\n\t\ttype ipv6_addr\n\t}}\n"
+                ));
+                declared.push(section);
+            }
+            marks.push_str(&format!("\t\tip daddr @{v4} meta mark set {mark}\n"));
+            marks.push_str(&format!("\t\tip6 daddr @{v6} meta mark set {mark}\n"));
         }
     }
-    out.push_str("}\n");
+
+    let mut dns = String::new();
     if !targets.mixnet.clients.is_empty() {
         // Their DNS to the router goes through the mixnet too: the mark set
         // above routes the rewritten packet there.
         let macs = targets.mixnet.clients.join(", ");
-        let dns = "fib daddr type local meta l4proto { tcp, udp } th dport 53";
-        out.push_str("chain nym_mixnet_dns {\n");
-        out.push_str("\ttype nat hook prerouting priority dstnat - 1; policy accept;\n");
-        out.push_str(&format!(
-            "\tether saddr {{ {macs} }} meta nfproto ipv4 {dns} dnat ip to {}\n",
-            mixnet_dns.v4
-        ));
-        out.push_str(&format!(
-            "\tether saddr {{ {macs} }} meta nfproto ipv6 {dns} dnat ip6 to {}\n",
-            mixnet_dns.v6
-        ));
-        out.push_str("}\n");
+        let to_router = "fib daddr type local meta l4proto { tcp, udp } th dport 53";
+        for (family, verdict) in [
+            ("ipv4", format!("dnat ip to {}", mixnet_dns.v4)),
+            ("ipv6", format!("dnat ip6 to {}", mixnet_dns.v6)),
+        ] {
+            dns.push_str(&format!(
+                "\t\tether saddr {{ {macs} }} meta nfproto {family} {to_router} {verdict}\n"
+            ));
+        }
     }
-    out
+
+    // Loading it again replaces the rules and keeps the sets' elements. Both
+    // chains are always there, so neither outlives its last rule.
+    Ok(format!(
+        "# Managed by luci-app-nym-vpn — do not edit by hand.\n\
+         # Marks split-tunnel carve-outs with fwmark {SPLIT_MARK} (priority-90\n\
+         # ip rule routes them out the real WAN) and mixnet routes with {MIXNET_MARK}\n\
+         # (the dual tunnel's mixnet side; unreachable while it is down).\n\
+         table inet {SPLIT_TABLE}\n\
+         flush table inet {SPLIT_TABLE}\n\
+         table inet {SPLIT_TABLE} {{\n\
+         {sets}\
+         \tchain nym_split {{\n\
+         \t\ttype filter hook prerouting priority mangle - 1; policy accept;\n\
+         {marks}\
+         \t}}\n\
+         \tchain nym_mixnet_dns {{\n\
+         \t\ttype nat hook prerouting priority dstnat - 1; policy accept;\n\
+         {dns}\
+         \t}}\n\
+         }}\n"
+    ))
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -2535,8 +2603,15 @@ fn split_targets(exclusions: &[Value]) -> SplitTargets {
 
 /// Temp file + rename, so a firewall reload never includes a half-written
 /// file. The temp name is per process and outside fw4's `*.nft` include glob.
+/// A file that already says so is left alone: this runs on every start.
 fn write_split_nft(content: &str) -> std::io::Result<()> {
     use std::io::Write;
+    if std::fs::read_to_string(SPLIT_NFT).is_ok_and(|current| current == content) {
+        return Ok(());
+    }
+    if let Some(dir) = std::path::Path::new(SPLIT_NFT).parent() {
+        std::fs::create_dir_all(dir)?;
+    }
     let tmp = format!("{SPLIT_NFT}.{}.tmp", std::process::id());
     let written = std::fs::File::create(&tmp).and_then(|mut file| {
         file.write_all(content.as_bytes())?;
@@ -2547,6 +2622,15 @@ fn write_split_nft(content: &str) -> std::io::Result<()> {
         let _ = std::fs::remove_file(&tmp);
     }
     result
+}
+
+/// Ok(false) when there was no such file.
+fn remove_file(path: &str) -> Result<bool, String> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(format!("remove {path}: {err}")),
+    }
 }
 
 const SPLIT_LOCK: &str = "/var/lock/nym-vpn-split.lock";
@@ -2569,15 +2653,13 @@ fn split_lock() -> Option<std::fs::File> {
 
 /// Runs a split edit under the lock, then switches the daemon's dual tunnel
 /// to match the list: on while an enabled entry is routed via the mixnet.
-/// The nft file and the setting are both derived from the list here, and
-/// only here.
 async fn split_edit(edit: impl FnOnce(MixnetDns) -> Value) -> Value {
+    let _lock = split_lock();
     let mut client = RpcClient::new().await.ok();
     let config = match client.as_mut() {
         Some(client) => client.get_config().await.ok(),
         None => None,
     };
-    let _lock = split_lock();
     let mut reply = edit(MixnetDns::from_config(config.as_ref()));
     if reply["success"] != json!(true) && reply["saved"] != json!(true) {
         return reply;
@@ -2604,6 +2686,54 @@ async fn split_edit(edit: impl FnOnce(MixnetDns) -> Value) -> Value {
     reply
 }
 
+/// The `split_edit` that changes nothing in the list.
+fn split_reapply(mixnet_dns: MixnetDns) -> Value {
+    match regen_split(mixnet_dns) {
+        Ok(()) => json!({ "success": true }),
+        Err(err) => split_not_applied(&err),
+    }
+}
+
+/// Before the daemon starts: the table and the dhcp sections can be missing
+/// or stale (a reinstall, a restored backup, an update that renders them
+/// differently), and a mixnet route without its rule takes the fast tunnel.
+fn split_sync_offline() {
+    let _lock = split_lock();
+    let rendered = std::fs::read_to_string(SPLIT_NFT)
+        .or_else(|_| std::fs::read_to_string(SPLIT_NFT_FW4))
+        .unwrap_or_default();
+    if let Err(err) = regen_split(MixnetDns::from_rendered(&rendered)) {
+        log_warn(&format!("split exclusions: {err}"));
+    }
+}
+
+/// How long the daemon may take to answer after its start.
+const SYNC_WAIT: Duration = Duration::from_secs(30);
+
+/// Once the daemon answers: the parts that hang on its settings, the DNS
+/// redirect of the mixnet devices and the dual tunnel. Without a mixnet route
+/// there are none, and the dual tunnel may be on for hand-made rules.
+async fn split_sync_daemon() {
+    if split_targets(&split_exclusions()).mixnet.is_empty() {
+        return;
+    }
+    let started = std::time::Instant::now();
+    loop {
+        if let Ok(mut client) = RpcClient::new().await
+            && client.get_config().await.is_ok()
+        {
+            // Logs its own failure.
+            split_edit(split_reapply).await;
+            return;
+        }
+        if started.elapsed() >= SYNC_WAIT {
+            log_warn("split exclusions: nym-vpnd does not answer; its settings were not checked");
+            return;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
 /// Opens `path` and holds an exclusive flock on it until the file is dropped.
 fn lock_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
     use std::os::fd::AsRawFd;
@@ -2627,8 +2757,7 @@ fn lock_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
     }
 }
 
-/// Idempotent; an empty list tears everything down. A failed dhcp edit for
-/// one kind of route does not hold back the rest.
+/// Idempotent; an empty list tears everything down.
 fn regen_split(mixnet_dns: MixnetDns) -> Result<(), String> {
     let targets = split_targets(&split_exclusions());
     for line in &targets.skipped {
@@ -2636,29 +2765,39 @@ fn regen_split(mixnet_dns: MixnetDns) -> Result<(), String> {
     }
 
     let mut errors: Vec<String> = Vec::new();
-    let mut dhcp: Vec<(SplitVia, DhcpChange)> = Vec::new();
-    for via in [SplitVia::Wan, SplitVia::Mixnet] {
-        let domains = &targets.of(via).domains;
-        let wanted = (!domains.is_empty() && nftset_supported()).then_some(domains.as_slice());
-        match sync_split_ipset(&mut SystemUci, via, wanted) {
-            Ok(change) => dhcp.push((via, change)),
-            Err(err) => errors.push(err),
-        }
-    }
-
-    let nft_file = if targets.is_empty() {
-        match std::fs::remove_file(SPLIT_NFT) {
-            Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
-                Err(format!("remove {SPLIT_NFT}: {err}"))
-            }
-            _ => Ok(()),
-        }
+    let sections = if nftset_supported() {
+        domain_sections(&targets)
     } else {
-        write_split_nft(&render_split_nft(&targets, mixnet_dns))
-            .map_err(|err| format!("write {SPLIT_NFT}: {err}"))
+        Ok(Vec::new())
+    };
+    let dhcp_changed = match sections.and_then(|wanted| sync_ipsets(&mut SystemUci, &wanted)) {
+        Ok(changed) => changed,
+        Err(err) => {
+            errors.push(err);
+            false
+        }
     };
 
-    errors.extend(apply_split(&mut SystemApply, &dhcp, nft_file).err());
+    let table = if targets.is_empty() {
+        errors.extend(remove_file(SPLIT_NFT).err());
+        None
+    } else {
+        match render_split_nft(&targets, mixnet_dns) {
+            Ok(content) => {
+                // Loaded all the same: a full flash must not cost the routes.
+                let written = write_split_nft(&content);
+                errors.extend(written.err().map(|err| format!("write {SPLIT_NFT}: {err}")));
+                Some(content)
+            }
+            Err(err) => {
+                // The table in place stays; better than none.
+                errors.push(err);
+                return Err(errors.join("; "));
+            }
+        }
+    };
+
+    errors.extend(apply_split(&mut SystemApply, table.as_deref(), dhcp_changed).err());
     if errors.is_empty() {
         Ok(())
     } else {
@@ -2666,44 +2805,48 @@ fn regen_split(mixnet_dns: MixnetDns) -> Result<(), String> {
     }
 }
 
-/// What `sync_split_ipset` did to dhcp.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct DhcpChange {
-    /// A new domain list was committed.
-    changed: bool,
-    /// A domain left the list; its resolved addresses are still in the sets.
-    removed: bool,
-}
-
 /// The system steps that apply a split edit, behind a trait so their order
 /// can be tested.
 trait SplitApply {
-    fn reload_firewall(&mut self) -> Result<(), String>;
-    fn flush_sets(&mut self, sets: [&'static str; 2]) -> Result<(), String>;
+    /// Loads the rendered table; None deletes it.
+    fn load_table(&mut self, content: Option<&str>) -> Result<(), String>;
+    /// Drops the rules an earlier version kept inside `inet fw4`, if any.
+    fn drop_fw4_rules(&mut self) -> Result<(), String>;
     fn reload_dnsmasq(&mut self) -> Result<(), String>;
+    /// Deletes the sets of domains that left the list.
+    fn delete_stale_sets(&mut self, content: &str) -> Result<(), String>;
 }
 
 struct SystemApply;
 
 impl SplitApply for SystemApply {
-    fn reload_firewall(&mut self) -> Result<(), String> {
-        reload_firewall()
+    fn load_table(&mut self, content: Option<&str>) -> Result<(), String> {
+        match content {
+            Some(content) => nft_load(content),
+            None => nft_delete(&["table", "inet", SPLIT_TABLE]),
+        }
     }
-    fn flush_sets(&mut self, sets: [&'static str; 2]) -> Result<(), String> {
+
+    fn drop_fw4_rules(&mut self) -> Result<(), String> {
+        if remove_file(SPLIT_NFT_FW4)? {
+            reload_firewall()
+        } else {
+            Ok(())
+        }
+    }
+
+    fn reload_dnsmasq(&mut self) -> Result<(), String> {
+        initd_run_checked("dnsmasq", "reload")
+    }
+
+    fn delete_stale_sets(&mut self, content: &str) -> Result<(), String> {
+        let loaded =
+            cmd_stdout("nft", &["-t", "list", "table", "inet", SPLIT_TABLE]).unwrap_or_default();
+        let wanted = nft_set_names(content);
         let mut errors: Vec<String> = Vec::new();
-        for set in sets {
-            let what = format!("nft flush set inet fw4 {set}");
-            match std::process::Command::new("nft")
-                .args(["flush", "set", "inet", "fw4", set])
-                .output()
-            {
-                Ok(output) if output.status.success() => {}
-                // Never created (no such domain route since boot): nothing to flush.
-                Ok(output)
-                    if String::from_utf8_lossy(&output.stderr)
-                        .contains("No such file or directory") => {}
-                Ok(output) => errors.push(command_error(&what, &output)),
-                Err(err) => errors.push(format!("{what}: {err}")),
+        for set in nft_set_names(&loaded) {
+            if !wanted.contains(&set) {
+                errors.extend(nft_delete(&["set", "inet", SPLIT_TABLE, set]).err());
             }
         }
         if errors.is_empty() {
@@ -2712,9 +2855,63 @@ impl SplitApply for SystemApply {
             Err(errors.join("; "))
         }
     }
-    fn reload_dnsmasq(&mut self) -> Result<(), String> {
-        initd_run_checked("dnsmasq", "reload")
+}
+
+/// `nft -f` with the ruleset on stdin: one transaction.
+fn nft_load(content: &str) -> Result<(), String> {
+    use std::io::Write;
+    let what = format!("nft -f (table inet {SPLIT_TABLE})");
+    let mut child = std::process::Command::new("nft")
+        .args(["-f", "-"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|err| format!("{what}: {err}"))?;
+    // Dropped after the write, which ends nft's input. A failed write shows in
+    // nft's own exit status.
+    let written = child
+        .stdin
+        .take()
+        .map(|mut stdin| stdin.write_all(content.as_bytes()));
+    let output = child
+        .wait_with_output()
+        .map_err(|err| format!("{what}: {err}"))?;
+    if !output.status.success() {
+        return Err(command_error(&what, &output));
     }
+    match written {
+        Some(Err(err)) => Err(format!("{what}: {err}")),
+        _ => Ok(()),
+    }
+}
+
+/// Fine when there is nothing to delete, nft itself included.
+fn nft_delete(object: &[&str]) -> Result<(), String> {
+    let what = format!("nft delete {}", object.join(" "));
+    match std::process::Command::new("nft")
+        .arg("delete")
+        .args(object)
+        .output()
+    {
+        Ok(output) if output.status.success() => Ok(()),
+        Ok(output)
+            if String::from_utf8_lossy(&output.stderr).contains("No such file or directory") =>
+        {
+            Ok(())
+        }
+        Ok(output) => Err(command_error(&what, &output)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("{what}: {err}")),
+    }
+}
+
+/// The sets a ruleset text declares.
+fn nft_set_names(ruleset: &str) -> Vec<&str> {
+    ruleset
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("set ")?.strip_suffix(" {"))
+        .collect()
 }
 
 /// Runs every step even after an earlier one failed: dhcp is already
@@ -2722,24 +2919,18 @@ impl SplitApply for SystemApply {
 /// reload skipped here would never be retried. The errors are combined.
 fn apply_split(
     sys: &mut impl SplitApply,
-    dhcp: &[(SplitVia, DhcpChange)],
-    nft_file: Result<(), String>,
+    table: Option<&str>,
+    dhcp_changed: bool,
 ) -> Result<(), String> {
-    let mut errors: Vec<String> = nft_file.err().into_iter().collect();
-    // Firewall first so the sets exist before dnsmasq references them.
-    errors.extend(sys.reload_firewall().err());
-    // `fw4 reload` flushes the table's rules, not its set elements, so the
-    // addresses of a removed domain would keep their route. Emptied before
-    // the dnsmasq reload, which drops its cache: the remaining domains'
-    // addresses come back as clients resolve them again, and take the
-    // default route until then.
-    for (via, change) in dhcp {
-        if change.removed {
-            errors.extend(sys.flush_sets(via.sets()).err());
-        }
-    }
-    if dhcp.iter().any(|(_, change)| change.changed) {
+    // The table first: the sets exist before dnsmasq references them, and the
+    // old rules mark until the new ones do.
+    let mut errors: Vec<String> = sys.load_table(table).err().into_iter().collect();
+    errors.extend(sys.drop_fw4_rules().err());
+    if dhcp_changed {
         errors.extend(sys.reload_dnsmasq().err());
+    }
+    if let Some(content) = table {
+        errors.extend(sys.delete_stale_sets(content).err());
     }
     if errors.is_empty() {
         Ok(())
@@ -2748,72 +2939,148 @@ fn apply_split(
     }
 }
 
-/// The domains the route's dhcp `ipset` section holds, None without the
-/// section. A section of another type under that name reads as an empty
-/// list, which never matches, so it gets rewritten.
-fn split_ipset_domains(uci: &mut impl Uci, via: SplitVia) -> Option<Vec<String>> {
-    let section = format!("dhcp.{}", via.ipset_section());
-    let kind = uci.run(&["-q", "get", &section]).ok()?;
-    if kind.trim() != "ipset" {
-        return Some(Vec::new());
-    }
-    let domains = uci
-        .run(&["-q", "get", &format!("{section}.domain")])
-        .unwrap_or_default();
-    Some(domains.split_whitespace().map(str::to_owned).collect())
+/// A dhcp `ipset` section: OpenWrt's dnsmasq turns it into an --nftset
+/// directive that puts the addresses of `domain` and its subdomains into the
+/// sets in `names`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct IpsetSection {
+    section: String,
+    names: Vec<String>,
+    domain: String,
 }
 
-/// Brings the route's dhcp `ipset` section to `wanted` (None: no section)
-/// and says what changed; an unchanged domain list leaves dhcp untouched.
-/// OpenWrt's dnsmasq turns `config ipset` into --nftset directives on fw4.
-fn sync_split_ipset(
-    uci: &mut impl Uci,
-    via: SplitVia,
-    wanted: Option<&[String]>,
-) -> Result<DhcpChange, String> {
-    let current = split_ipset_domains(uci, via);
-    if current.as_deref() == wanted {
-        return Ok(DhcpChange::default());
+/// One section per listed domain. dnsmasq only follows the longest match, so
+/// a subdomain fills the sets of its listed parents too: when it leaves the
+/// list, the parent's rule already knows its addresses.
+fn domain_sections(targets: &SplitTargets) -> Result<Vec<IpsetSection>, String> {
+    let mut sections: Vec<IpsetSection> = Vec::new();
+    for via in [SplitVia::Wan, SplitVia::Mixnet] {
+        let domains = &targets.of(via).domains;
+        for domain in domains {
+            let mut names = Vec::new();
+            for parent in domains {
+                if parent == domain || domain.ends_with(&format!(".{parent}")) {
+                    let sets = DomainSets::new(parent)?;
+                    names.extend([sets.v4, sets.v6]);
+                }
+            }
+            let section = DomainSets::new(domain)?.section;
+            match sections.iter_mut().find(|s| s.section == section) {
+                // On both lists: one section fills the sets of both.
+                Some(existing) => {
+                    names.retain(|name| !existing.names.contains(name));
+                    existing.names.extend(names);
+                }
+                None => sections.push(IpsetSection {
+                    section,
+                    names,
+                    domain: domain.clone(),
+                }),
+            }
+        }
     }
-    let staged =
-        stage_split_ipset(uci, via, current.is_some(), wanted).and_then(|()| commit_dhcp(uci));
+    Ok(sections)
+}
+
+/// The `ipset` sections in `uci show dhcp` that are ours: one per domain, and
+/// the two shared ones of earlier versions. One whose contents are not what
+/// this bridge writes comes back without names, and matches nothing.
+fn our_ipset_sections(uci_show: &str) -> Vec<IpsetSection> {
+    let ours = |section: &str| {
+        section.starts_with(DOMAIN_PREFIX)
+            || ["nym_split_ipset", "nym_mixnet_ipset"].contains(&section)
+    };
+    let mut sections: Vec<IpsetSection> = Vec::new();
+    let mut foreign_table: Vec<String> = Vec::new();
+    for line in uci_show.lines() {
+        let Some((path, value)) = line
+            .strip_prefix("dhcp.")
+            .and_then(|line| line.split_once('='))
+        else {
+            continue;
+        };
+        // Lists print as 'a' 'b'.
+        let values: Vec<String> = value
+            .split_whitespace()
+            .map(|v| v.trim_matches('\'').to_owned())
+            .collect();
+        match path.split_once('.') {
+            None if ours(path) => sections.push(IpsetSection {
+                section: path.to_owned(),
+                names: Vec::new(),
+                domain: String::new(),
+            }),
+            None => {}
+            Some((sid, option)) => {
+                let Some(section) = sections.iter_mut().find(|s| s.section == sid) else {
+                    continue;
+                };
+                match option {
+                    "name" => section.names = values,
+                    "domain" => section.domain = values.join(" "),
+                    "table" if values != [SPLIT_TABLE] => foreign_table.push(sid.to_owned()),
+                    _ => {}
+                }
+            }
+        }
+    }
+    for section in &mut sections {
+        if foreign_table.contains(&section.section) {
+            section.names.clear();
+        }
+    }
+    sections
+}
+
+/// Brings our dhcp `ipset` sections to `wanted` and says whether that changed
+/// anything; sections that already match are left alone.
+fn sync_ipsets(uci: &mut impl Uci, wanted: &[IpsetSection]) -> Result<bool, String> {
+    let current = match uci.run(&["show", "dhcp"]) {
+        Ok(shown) => our_ipset_sections(&shown),
+        // An access point without dnsmasq has no dhcp config; device routes
+        // need none.
+        Err(_) if wanted.is_empty() => return Ok(false),
+        Err(err) => return Err(err),
+    };
+    let stale: Vec<&IpsetSection> = current.iter().filter(|s| !wanted.contains(s)).collect();
+    let missing: Vec<&IpsetSection> = wanted.iter().filter(|s| !current.contains(s)).collect();
+    if stale.is_empty() && missing.is_empty() {
+        return Ok(false);
+    }
+    let staged = stage_ipsets(uci, &stale, &missing).and_then(|()| commit_dhcp(uci));
     if let Err(err) = staged {
-        // Drop the half-staged section so a later dhcp commit cannot pick it up.
-        let _ = uci.run(&["revert", &format!("dhcp.{}", via.ipset_section())]);
+        // Drop what is half-staged so a later dhcp commit cannot pick it up.
+        for section in stale.iter().chain(&missing) {
+            let _ = uci.run(&["revert", &format!("dhcp.{}", section.section)]);
+        }
         return Err(err);
     }
-    let kept = wanted.unwrap_or_default();
-    Ok(DhcpChange {
-        changed: true,
-        removed: current
-            .iter()
-            .flatten()
-            .any(|domain| !kept.contains(domain)),
-    })
+    Ok(true)
 }
 
-fn stage_split_ipset(
+fn stage_ipsets(
     uci: &mut impl Uci,
-    via: SplitVia,
-    exists: bool,
-    wanted: Option<&[String]>,
+    stale: &[&IpsetSection],
+    missing: &[&IpsetSection],
 ) -> Result<(), String> {
-    let section = format!("dhcp.{}", via.ipset_section());
-    if exists {
-        uci.run(&["delete", &section])?;
+    for section in stale {
+        uci.run(&["delete", &format!("dhcp.{}", section.section)])?;
     }
-    let Some(domains) = wanted else {
-        return Ok(());
-    };
-    uci.run(&["set", &format!("{section}=ipset")])?;
-    for set in via.sets() {
-        uci.run(&["add_list", &format!("{section}.name={set}")])?;
-    }
-    for domain in domains {
+    for IpsetSection {
+        section,
+        names,
+        domain,
+    } in missing
+    {
+        let section = format!("dhcp.{section}");
+        uci.run(&["set", &format!("{section}=ipset")])?;
+        for name in names {
+            uci.run(&["add_list", &format!("{section}.name={name}")])?;
+        }
         uci.run(&["add_list", &format!("{section}.domain={domain}")])?;
+        uci.run(&["set", &format!("{section}.table={SPLIT_TABLE}")])?;
+        uci.run(&["set", &format!("{section}.table_family=inet")])?;
     }
-    uci.run(&["set", &format!("{section}.table=fw4")])?;
-    uci.run(&["set", &format!("{section}.table_family=inet")])?;
     Ok(())
 }
 
@@ -3494,19 +3761,40 @@ mod tests {
         }
     }
 
+    fn render(targets: &SplitTargets) -> String {
+        render_split_nft(targets, MixnetDns::default()).unwrap()
+    }
+
+    fn marks(rendered: &str) -> Vec<&str> {
+        rendered
+            .lines()
+            .filter(|l| l.contains("meta mark set"))
+            .map(str::trim)
+            .collect()
+    }
+
+    // md5sum of the domain, first 16 hex chars. Needs md5sum on PATH.
+    const EXAMPLE_COM: &str = "nym_dom_5ababd603b227803";
+
     #[test]
     fn split_nft_rendering() {
         let bypass_only = targets(routes(&["aa:bb:cc:dd:ee:ff"], &[]), SplitRoutes::default());
         assert_eq!(
-            render_split_nft(&bypass_only, MixnetDns::default()),
+            render(&bypass_only),
             "# Managed by luci-app-nym-vpn — do not edit by hand.\n\
              # Marks split-tunnel carve-outs with fwmark 0x14e (priority-90\n\
              # ip rule routes them out the real WAN) and mixnet routes with 0x14f\n\
              # (the dual tunnel's mixnet side; unreachable while it is down).\n\
-             # Included into table inet fw4.\n\
-             chain nym_split {\n\
-             \ttype filter hook prerouting priority mangle - 1; policy accept;\n\
-             \tether saddr aa:bb:cc:dd:ee:ff meta mark set 0x14e\n\
+             table inet nym_split\n\
+             flush table inet nym_split\n\
+             table inet nym_split {\n\
+             \tchain nym_split {\n\
+             \t\ttype filter hook prerouting priority mangle - 1; policy accept;\n\
+             \t\tether saddr aa:bb:cc:dd:ee:ff meta mark set 0x14e\n\
+             \t}\n\
+             \tchain nym_mixnet_dns {\n\
+             \t\ttype nat hook prerouting priority dstnat - 1; policy accept;\n\
+             \t}\n\
              }\n"
         );
 
@@ -3514,41 +3802,70 @@ mod tests {
             routes(&["aa:bb:cc:dd:ee:ff"], &["example.com"]),
             SplitRoutes::default(),
         );
-        let rendered = render_split_nft(&with_domains, MixnetDns::default());
-        assert!(rendered.contains("set nym_bypass4 {\n\ttype ipv4_addr\n}\n"));
-        assert!(rendered.contains("\tip daddr @nym_bypass4 meta mark set 0x14e\n"));
-        assert!(rendered.contains("\tip6 daddr @nym_bypass6 meta mark set 0x14e\n"));
-        assert!(
-            !rendered.contains("nym_mixnet"),
-            "no mixnet route, no mixnet rules"
+        let rendered = render(&with_domains);
+        assert!(rendered.contains(&format!(
+            "\t# example.com\n\tset {EXAMPLE_COM}_4 {{\n\t\ttype ipv4_addr\n\t}}\n"
+        )));
+        assert_eq!(
+            nft_set_names(&rendered),
+            vec![format!("{EXAMPLE_COM}_4"), format!("{EXAMPLE_COM}_6")]
         );
-        assert!(rendered.ends_with("}\n"));
+        assert_eq!(
+            marks(&rendered)[1..],
+            [
+                format!("ip daddr @{EXAMPLE_COM}_4 meta mark set 0x14e"),
+                format!("ip6 daddr @{EXAMPLE_COM}_6 meta mark set 0x14e"),
+            ]
+        );
+        assert!(!rendered.contains("0x14f\n\t"), "no mixnet route, no rule");
     }
 
     #[test]
-    fn mixnet_routes_render_last_with_their_own_mark_and_sets() {
-        let both = targets(
-            routes(&["aa:bb:cc:dd:ee:01"], &["cdn.example.com"]),
-            routes(&["aa:bb:cc:dd:ee:02"], &["exchange.example.com"]),
+    fn every_domain_has_its_own_sets_whatever_its_route() {
+        let two = targets(
+            SplitRoutes::default(),
+            routes(&[], &["example.com", "example.org"]),
         );
-        let rendered = render_split_nft(&both, MixnetDns::default());
-        assert!(rendered.contains("set nym_mixnet4 {\n\ttype ipv4_addr\n}\n"));
-        assert!(rendered.contains("set nym_mixnet6 {\n\ttype ipv6_addr\n}\n"));
-        let marks: Vec<&str> = rendered
-            .lines()
-            .filter(|l| l.contains("meta mark set"))
-            .map(str::trim)
-            .collect();
+        let rendered = render(&two);
+        let sets = nft_set_names(&rendered);
+        assert_eq!(sets.len(), 4, "{sets:?}");
+
+        // The other one leaves: these stay, under the same names.
+        let one = targets(SplitRoutes::default(), routes(&[], &["example.com"]));
+        let rendered = render(&one);
+        assert_eq!(nft_set_names(&rendered), sets[..2]);
+
+        // Another route, the same sets.
+        let bypassed = targets(routes(&[], &["example.com"]), SplitRoutes::default());
+        let rendered = render(&bypassed);
+        assert_eq!(nft_set_names(&rendered), sets[..2]);
+
+        // On both lists (a hand-edited config): declared once, marked twice,
+        // the mixnet last.
+        let both = targets(routes(&[], &["example.com"]), routes(&[], &["example.com"]));
+        let rendered = render(&both);
+        assert_eq!(nft_set_names(&rendered), sets[..2]);
+        assert_eq!(marks(&rendered).len(), 4);
+        assert!(marks(&rendered)[3].ends_with(MIXNET_MARK));
+    }
+
+    #[test]
+    fn mixnet_routes_render_last_with_their_own_mark() {
+        let both = targets(
+            routes(&["aa:bb:cc:dd:ee:01"], &["example.org"]),
+            routes(&["aa:bb:cc:dd:ee:02"], &["example.com"]),
+        );
+        let bypassed = DomainSets::new("example.org").unwrap();
         // The last mark set wins, so the mixnet routes come last.
         assert_eq!(
-            marks,
+            marks(&render(&both)),
             vec![
-                "ether saddr aa:bb:cc:dd:ee:01 meta mark set 0x14e",
-                "ip daddr @nym_bypass4 meta mark set 0x14e",
-                "ip6 daddr @nym_bypass6 meta mark set 0x14e",
-                "ether saddr aa:bb:cc:dd:ee:02 meta mark set 0x14f",
-                "ip daddr @nym_mixnet4 meta mark set 0x14f",
-                "ip6 daddr @nym_mixnet6 meta mark set 0x14f",
+                "ether saddr aa:bb:cc:dd:ee:01 meta mark set 0x14e".to_owned(),
+                format!("ip daddr @{} meta mark set 0x14e", bypassed.v4),
+                format!("ip6 daddr @{} meta mark set 0x14e", bypassed.v6),
+                "ether saddr aa:bb:cc:dd:ee:02 meta mark set 0x14f".to_owned(),
+                format!("ip daddr @{EXAMPLE_COM}_4 meta mark set 0x14f"),
+                format!("ip6 daddr @{EXAMPLE_COM}_6 meta mark set 0x14f"),
             ]
         );
     }
@@ -3559,12 +3876,12 @@ mod tests {
             SplitRoutes::default(),
             routes(&["aa:bb:cc:dd:ee:02", "aa:bb:cc:dd:ee:03"], &[]),
         );
-        let rendered = render_split_nft(&devices, MixnetDns::default());
+        let rendered = render(&devices);
         let dns_chain = rendered
             .split("chain nym_mixnet_dns {\n")
             .nth(1)
             .expect("a DNS redirect chain");
-        assert!(dns_chain.starts_with("\ttype nat hook prerouting priority dstnat - 1;"));
+        assert!(dns_chain.starts_with("\t\ttype nat hook prerouting priority dstnat - 1;"));
         let macs = "ether saddr { aa:bb:cc:dd:ee:02, aa:bb:cc:dd:ee:03 }";
         let match_dns = "fib daddr type local meta l4proto { tcp, udp } th dport 53";
         assert!(dns_chain.contains(&format!(
@@ -3576,7 +3893,26 @@ mod tests {
 
         // Mixnet domains alone resolve through dnsmasq: no redirect.
         let domains = targets(SplitRoutes::default(), routes(&[], &["example.com"]));
-        assert!(!render_split_nft(&domains, MixnetDns::default()).contains("nym_mixnet_dns"));
+        assert!(!render(&domains).contains("dnat"));
+    }
+
+    #[test]
+    fn a_render_without_the_daemon_keeps_the_dns_redirect() {
+        let custom = MixnetDns {
+            v4: "1.1.1.1".parse().unwrap(),
+            v6: "2606:4700::1111".parse().unwrap(),
+        };
+        let devices = targets(SplitRoutes::default(), routes(&["aa:bb:cc:dd:ee:02"], &[]));
+        let rendered = render_split_nft(&devices, custom).unwrap();
+        assert_eq!(MixnetDns::from_rendered(&rendered), custom);
+
+        // Nothing rendered yet, or no redirect in it.
+        assert_eq!(MixnetDns::from_rendered(""), MixnetDns::default());
+        let domains = targets(SplitRoutes::default(), routes(&[], &["example.com"]));
+        assert_eq!(
+            MixnetDns::from_rendered(&render(&domains)),
+            MixnetDns::default()
+        );
     }
 
     #[test]
@@ -3651,26 +3987,26 @@ nym-vpn.cli_route.via='mixnet meta mark set 0x1'
         assert!(targets.skipped.iter().any(|l| l.contains("dom_comma")));
         assert!(targets.skipped.iter().any(|l| l.contains("cli_route")));
 
-        let rendered = render_split_nft(&targets, MixnetDns::default());
+        let rendered = render(&targets);
         for needle in ["evil", "0x1;", "hook input", "#/", ","] {
             assert!(
                 !rendered.contains(needle),
                 "{needle:?} reached the nft file"
             );
         }
-        let chains: Vec<&str> = rendered.lines().filter(|l| l.contains("chain")).collect();
-        assert_eq!(chains, vec!["chain nym_split {"]);
-        let marks: Vec<&str> = rendered
+        let chains: Vec<&str> = rendered
             .lines()
-            .filter(|l| l.contains("meta mark set"))
+            .filter(|l| l.contains("chain"))
             .map(str::trim)
             .collect();
+        assert_eq!(chains, vec!["chain nym_split {", "chain nym_mixnet_dns {"]);
+        let ok = DomainSets::new("ok.example.org").unwrap();
         assert_eq!(
-            marks,
+            marks(&rendered),
             vec![
-                "ether saddr aa:bb:cc:dd:ee:01 meta mark set 0x14e",
-                "ip daddr @nym_bypass4 meta mark set 0x14e",
-                "ip6 daddr @nym_bypass6 meta mark set 0x14e",
+                "ether saddr aa:bb:cc:dd:ee:01 meta mark set 0x14e".to_owned(),
+                format!("ip daddr @{} meta mark set 0x14e", ok.v4),
+                format!("ip6 daddr @{} meta mark set 0x14e", ok.v6),
             ]
         );
     }
@@ -3841,14 +4177,26 @@ dhcp.nym_split_ipset=ipset
         items.iter().map(|s| (*s).to_owned()).collect()
     }
 
-    fn ipset_uci(domains: Option<&str>) -> FakeUci {
-        // The Wan section; the Mixnet one only differs in names.
-        match domains {
-            Some(domains) => FakeUci::default()
-                .reply("-q get dhcp.nym_split_ipset", Ok("ipset\n"))
-                .reply("-q get dhcp.nym_split_ipset.domain", Ok(domains)),
-            None => FakeUci::default().reply("-q get dhcp.nym_split_ipset", Err("")),
-        }
+    fn show_dhcp(uci_show: &str) -> FakeUci {
+        FakeUci::default().reply("show dhcp", Ok(uci_show))
+    }
+
+    fn wanted_sections(domains: &[&str]) -> Vec<IpsetSection> {
+        domain_sections(&targets(SplitRoutes::default(), routes(&[], domains))).unwrap()
+    }
+
+    /// What `uci show dhcp` prints for `section` as this bridge writes it.
+    fn shown(section: &IpsetSection) -> String {
+        let IpsetSection {
+            section,
+            names,
+            domain,
+        } = section;
+        format!(
+            "dhcp.{section}=ipset\ndhcp.{section}.name='{}'\ndhcp.{section}.domain='{domain}'\n\
+             dhcp.{section}.table='nym_split'\ndhcp.{section}.table_family='inet'\n",
+            names.join("' '")
+        )
     }
 
     fn position(calls: &[String], call: &str) -> usize {
@@ -3860,117 +4208,142 @@ dhcp.nym_split_ipset=ipset
 
     #[test]
     fn unchanged_split_domains_leave_dhcp_alone() {
-        let wanted = strings(&["a.example.com", "b.example.com"]);
-        let mut uci = ipset_uci(Some("a.example.com b.example.com\n"));
-        assert_eq!(
-            sync_split_ipset(&mut uci, SplitVia::Wan, Some(&wanted)),
-            Ok(DhcpChange::default())
-        );
-        assert!(
-            uci.calls.iter().all(|c| c.starts_with("-q get ")),
-            "{:?}",
-            uci.calls
-        );
-
-        let mut uci = ipset_uci(None);
-        assert_eq!(
-            sync_split_ipset(&mut uci, SplitVia::Wan, None),
-            Ok(DhcpChange::default())
-        );
-        assert!(
-            uci.calls.iter().all(|c| c.starts_with("-q get ")),
-            "{:?}",
-            uci.calls
-        );
+        let wanted = wanted_sections(&["example.com", "example.org"]);
+        let current: String = wanted.iter().map(shown).collect();
+        for (current, wanted) in [(current.as_str(), wanted.as_slice()), ("", &[])] {
+            // Someone else's sections are not ours to compare.
+            let current = format!(
+                "dhcp.lan=dhcp\ndhcp.lan.start='100'\ndhcp.mine=ipset\n\
+                 dhcp.mine.name='x4'\ndhcp.mine.domain='example.net'\n{current}"
+            );
+            let mut uci = show_dhcp(&current);
+            assert_eq!(sync_ipsets(&mut uci, wanted), Ok(false));
+            assert_eq!(uci.calls, vec!["show dhcp"]);
+        }
     }
 
     #[test]
-    fn changed_split_domains_rewrite_the_section_and_commit() {
-        let wanted = strings(&["a.example.com", "b.example.com"]);
-        let mut uci = ipset_uci(Some("a.example.com\n"));
-        assert_eq!(
-            sync_split_ipset(&mut uci, SplitVia::Wan, Some(&wanted)),
-            Ok(ADDED)
-        );
-        let calls = &uci.calls;
-        let delete = position(calls, "delete dhcp.nym_split_ipset");
-        let create = position(calls, "set dhcp.nym_split_ipset=ipset");
-        let a = position(calls, "add_list dhcp.nym_split_ipset.domain=a.example.com");
-        let b = position(calls, "add_list dhcp.nym_split_ipset.domain=b.example.com");
-        let commit = position(calls, "commit dhcp");
-        assert!(
-            delete < create && create < a && a < b && b < commit,
-            "{calls:?}"
-        );
-        // Through the resolvfile-safe commit.
-        assert!(position(calls, "changes dhcp") < commit);
+    fn a_domain_edit_touches_only_its_own_section() {
+        let both = wanted_sections(&["example.com", "example.org"]);
+        let [com, org] = both.as_slice() else {
+            panic!("one section per domain: {both:?}");
+        };
 
-        let mut uci = ipset_uci(Some("a.example.com\n"));
-        assert_eq!(sync_split_ipset(&mut uci, SplitVia::Wan, None), Ok(REMOVED));
+        let mut uci = show_dhcp(&shown(com));
+        assert_eq!(sync_ipsets(&mut uci, &both), Ok(true));
+        let section = format!("dhcp.{}", org.section);
+        let create = position(&uci.calls, &format!("set {section}=ipset"));
+        let v4 = position(
+            &uci.calls,
+            &format!("add_list {section}.name={}_4", org.section),
+        );
+        let v6 = position(
+            &uci.calls,
+            &format!("add_list {section}.name={}_6", org.section),
+        );
+        let domain = position(
+            &uci.calls,
+            &format!("add_list {section}.domain=example.org"),
+        );
+        let table = position(&uci.calls, &format!("set {section}.table=nym_split"));
+        let commit = position(&uci.calls, "commit dhcp");
+        assert!(create < v4 && v4 < v6 && v6 < domain && domain < table && table < commit);
+        // Through the resolvfile-safe commit.
+        assert!(position(&uci.calls, "changes dhcp") < commit);
+        assert!(!uci.calls.iter().any(|c| c.contains(&com.section)));
+
+        let mut uci = show_dhcp(&(shown(com) + &shown(org)));
+        assert_eq!(sync_ipsets(&mut uci, std::slice::from_ref(com)), Ok(true));
         assert!(
-            position(&uci.calls, "delete dhcp.nym_split_ipset")
+            position(&uci.calls, &format!("delete {section}"))
                 < position(&uci.calls, "commit dhcp")
         );
-        assert!(!uci.calls.iter().any(|c| c.starts_with("set ")));
+        assert!(!uci.calls.iter().any(|c| c.contains(&com.section)));
+    }
 
-        // A foreign section under our name never counts as unchanged.
-        let mut uci = FakeUci::default().reply("-q get dhcp.nym_split_ipset", Ok("ipset_other\n"));
-        assert_eq!(sync_split_ipset(&mut uci, SplitVia::Wan, None), Ok(ADDED));
-        assert!(uci.calls.iter().any(|c| c == "delete dhcp.nym_split_ipset"));
+    #[test]
+    fn sections_an_earlier_version_or_a_hand_wrote_are_replaced() {
+        let wanted = wanted_sections(&["example.com"]);
+        let old = "dhcp.nym_split_ipset=ipset\ndhcp.nym_split_ipset.name='nym_bypass4' 'nym_bypass6'\n\
+                   dhcp.nym_split_ipset.domain='example.com'\ndhcp.nym_split_ipset.table='fw4'\n\
+                   dhcp.nym_mixnet_ipset=ipset\n";
+        let mut uci = show_dhcp(old);
+        assert_eq!(sync_ipsets(&mut uci, &wanted), Ok(true));
+        position(&uci.calls, "delete dhcp.nym_split_ipset");
+        position(&uci.calls, "delete dhcp.nym_mixnet_ipset");
+        position(&uci.calls, &format!("set dhcp.{EXAMPLE_COM}=ipset"));
 
-        // Swapping one domain for another removes one.
-        let wanted = strings(&["b.example.com"]);
-        let mut uci = ipset_uci(Some("a.example.com\n"));
-        assert_eq!(
-            sync_split_ipset(&mut uci, SplitVia::Wan, Some(&wanted)),
-            Ok(REMOVED)
+        // Ours by name, but filling a set in another table.
+        let edited = shown(&wanted[0]).replace("table='nym_split'", "table='fw4'");
+        let mut uci = show_dhcp(&edited);
+        assert_eq!(sync_ipsets(&mut uci, &wanted), Ok(true));
+        assert!(
+            position(&uci.calls, &format!("delete dhcp.{EXAMPLE_COM}"))
+                < position(&uci.calls, &format!("set dhcp.{EXAMPLE_COM}=ipset"))
         );
     }
 
     #[test]
-    fn mixnet_domains_get_their_own_ipset_section_and_sets() {
-        let wanted = strings(&["exchange.example.com"]);
-        let mut uci = FakeUci::default().reply("-q get dhcp.nym_mixnet_ipset", Err(""));
+    fn a_subdomain_fills_the_sets_of_its_listed_parents() {
+        let names = |sections: &[IpsetSection], domain: &str| {
+            let section = sections.iter().find(|s| s.domain == domain).unwrap();
+            section.names.clone()
+        };
+        let sets = |domain: &str| {
+            let sets = DomainSets::new(domain).unwrap();
+            [sets.v4, sets.v6]
+        };
+        let nested = wanted_sections(&["example.com", "api.example.com", "notexample.com"]);
+        assert_eq!(names(&nested, "example.com"), sets("example.com"));
+        assert_eq!(names(&nested, "notexample.com"), sets("notexample.com"));
         assert_eq!(
-            sync_split_ipset(&mut uci, SplitVia::Mixnet, Some(&wanted)),
-            Ok(ADDED)
+            names(&nested, "api.example.com"),
+            [sets("example.com"), sets("api.example.com")].concat()
         );
-        for call in [
-            "set dhcp.nym_mixnet_ipset=ipset",
-            "add_list dhcp.nym_mixnet_ipset.name=nym_mixnet4",
-            "add_list dhcp.nym_mixnet_ipset.name=nym_mixnet6",
-            "add_list dhcp.nym_mixnet_ipset.domain=exchange.example.com",
-        ] {
-            position(&uci.calls, call);
-        }
-        assert!(!uci.calls.iter().any(|c| c.contains("nym_split_ipset")));
+
+        // Not across routes: a bypassed subdomain of a mixnet domain is the
+        // more specific choice, and the mixnet rule would win.
+        let split = domain_sections(&targets(
+            routes(&[], &["api.example.com"]),
+            routes(&[], &["example.com"]),
+        ))
+        .unwrap();
+        assert_eq!(names(&split, "api.example.com"), sets("api.example.com"));
     }
 
     #[test]
-    fn failed_split_ipset_edit_is_reverted_not_committed() {
-        let wanted = strings(&["a.example.com"]);
-        let mut uci = ipset_uci(None).reply(
-            "add_list dhcp.nym_split_ipset.domain=a.example.com",
+    fn a_failed_ipset_edit_is_reverted_not_committed() {
+        let wanted = wanted_sections(&["example.com"]);
+        let mut uci = show_dhcp("dhcp.nym_split_ipset=ipset\n").reply(
+            &format!("add_list dhcp.{EXAMPLE_COM}.domain=example.com"),
             Err("uci: I/O error"),
         );
         assert_eq!(
-            sync_split_ipset(&mut uci, SplitVia::Wan, Some(&wanted)),
+            sync_ipsets(&mut uci, &wanted),
             Err("uci: I/O error".to_owned())
         );
-        assert!(uci.calls.iter().any(|c| c == "revert dhcp.nym_split_ipset"));
+        position(&uci.calls, &format!("revert dhcp.{EXAMPLE_COM}"));
+        position(&uci.calls, "revert dhcp.nym_split_ipset");
         assert!(!uci.calls.iter().any(|c| c == "commit dhcp"));
+
+        // An unreadable dhcp config is not an empty one.
+        let mut uci = FakeUci::default().reply("show dhcp", Err("no uci"));
+        assert!(sync_ipsets(&mut uci, &wanted).is_err());
+        assert_eq!(uci.calls, vec!["show dhcp"]);
+        // Without a domain to route it does not matter.
+        assert_eq!(sync_ipsets(&mut uci, &[]), Ok(false));
     }
 
     /// Records the apply steps; `fail` names the steps that return an error.
     #[derive(Default)]
     struct FakeApply {
-        steps: Vec<String>,
+        steps: Vec<&'static str>,
         fail: Vec<&'static str>,
     }
 
     impl FakeApply {
-        fn step(&mut self, name: &str) -> Result<(), String> {
-            self.steps.push(name.to_owned());
+        fn step(&mut self, name: &'static str) -> Result<(), String> {
+            self.steps.push(name);
             if self.fail.contains(&name) {
                 Err(format!("{name} failed"))
             } else {
@@ -3980,73 +4353,57 @@ dhcp.nym_split_ipset=ipset
     }
 
     impl SplitApply for FakeApply {
-        fn reload_firewall(&mut self) -> Result<(), String> {
-            self.step("firewall")
+        fn load_table(&mut self, content: Option<&str>) -> Result<(), String> {
+            self.step(if content.is_some() { "load" } else { "delete" })
         }
-        fn flush_sets(&mut self, sets: [&'static str; 2]) -> Result<(), String> {
-            self.step(&format!("flush {}", sets[0]))
+        fn drop_fw4_rules(&mut self) -> Result<(), String> {
+            self.step("fw4")
         }
         fn reload_dnsmasq(&mut self) -> Result<(), String> {
             self.step("dnsmasq")
         }
-    }
-
-    const ADDED: DhcpChange = DhcpChange {
-        changed: true,
-        removed: false,
-    };
-    const REMOVED: DhcpChange = DhcpChange {
-        changed: true,
-        removed: true,
-    };
-
-    fn wan(change: DhcpChange) -> [(SplitVia, DhcpChange); 1] {
-        [(SplitVia::Wan, change)]
+        fn delete_stale_sets(&mut self, _content: &str) -> Result<(), String> {
+            self.step("stale")
+        }
     }
 
     #[test]
     fn split_apply_order() {
+        // The new rules mark before the old ones stop, and the sets exist
+        // before dnsmasq is told about them.
         let mut sys = FakeApply::default();
-        assert_eq!(apply_split(&mut sys, &wan(ADDED), Ok(())), Ok(()));
-        assert_eq!(sys.steps, vec!["firewall", "dnsmasq"]);
+        assert_eq!(apply_split(&mut sys, Some("table"), true), Ok(()));
+        assert_eq!(sys.steps, vec!["load", "fw4", "dnsmasq", "stale"]);
 
-        // Emptied after the firewall reload (which keeps set elements) and
-        // before dnsmasq reloads and starts refilling them.
+        // No domain changed: dnsmasq keeps its cache.
         let mut sys = FakeApply::default();
-        assert_eq!(apply_split(&mut sys, &wan(REMOVED), Ok(())), Ok(()));
-        assert_eq!(sys.steps, vec!["firewall", "flush nym_bypass4", "dnsmasq"]);
+        assert_eq!(apply_split(&mut sys, Some("table"), false), Ok(()));
+        assert_eq!(sys.steps, vec!["load", "fw4", "stale"]);
 
-        // Client-only edit: the sets and dnsmasq are left alone.
+        // Nothing listed.
         let mut sys = FakeApply::default();
-        assert_eq!(
-            apply_split(&mut sys, &wan(DhcpChange::default()), Ok(())),
-            Ok(())
-        );
-        assert_eq!(sys.steps, vec!["firewall"]);
-
-        // Only the route that lost a domain is flushed; one reload serves both.
-        let mut sys = FakeApply::default();
-        let dhcp = [(SplitVia::Wan, ADDED), (SplitVia::Mixnet, REMOVED)];
-        assert_eq!(apply_split(&mut sys, &dhcp, Ok(())), Ok(()));
-        assert_eq!(sys.steps, vec!["firewall", "flush nym_mixnet4", "dnsmasq"]);
+        assert_eq!(apply_split(&mut sys, None, true), Ok(()));
+        assert_eq!(sys.steps, vec!["delete", "fw4", "dnsmasq"]);
     }
 
     #[test]
     fn committed_dhcp_reaches_dnsmasq_after_earlier_failures() {
         let mut sys = FakeApply {
-            fail: vec!["firewall"],
+            fail: vec!["load", "fw4"],
             ..FakeApply::default()
         };
-        let result = apply_split(&mut sys, &wan(REMOVED), Err("write nft failed".to_owned()));
-        assert_eq!(sys.steps, vec!["firewall", "flush nym_bypass4", "dnsmasq"]);
-        assert_eq!(result, Err("write nft failed; firewall failed".to_owned()));
+        assert_eq!(
+            apply_split(&mut sys, Some("table"), true),
+            Err("load failed; fw4 failed".to_owned())
+        );
+        assert_eq!(sys.steps, vec!["load", "fw4", "dnsmasq", "stale"]);
 
         let mut sys = FakeApply {
             fail: vec!["dnsmasq"],
             ..FakeApply::default()
         };
         assert_eq!(
-            apply_split(&mut sys, &wan(ADDED), Ok(())),
+            apply_split(&mut sys, Some("table"), true),
             Err("dnsmasq failed".to_owned())
         );
     }

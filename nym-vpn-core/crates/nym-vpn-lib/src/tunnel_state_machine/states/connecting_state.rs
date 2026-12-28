@@ -88,6 +88,15 @@ impl ConnectingState {
         // Disallow networking until firewall exceptions and resolver overrides are configured
         shared_state.disallow_networking().await;
 
+        // A mixnet tunnel comes up with the side tunnel's identity, at its
+        // gateways, and it may still be signing off there. A two-hop tunnel
+        // uses other gateways.
+        if shared_state.tunnel_settings.tunnel_type == TunnelType::Mixnet
+            && let Some(side_tunnel) = shared_state.stopping_side_tunnel.take()
+        {
+            side_tunnel.finished().await;
+        }
+
         if shared_state
             .connectivity_handle
             .connectivity()

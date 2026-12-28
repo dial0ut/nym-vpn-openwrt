@@ -202,6 +202,15 @@ impl RpcClient {
         Ok(())
     }
 
+    pub async fn set_mixnet_through_fast(&mut self, mixnet_through_fast: bool) -> Result<()> {
+        self.0
+            .set_mixnet_through_fast(mixnet_through_fast)
+            .await
+            .map_err(Error::Rpc)?
+            .into_inner();
+        Ok(())
+    }
+
     pub async fn set_dual_tunnel(&mut self, dual_tunnel: bool) -> Result<()> {
         self.0
             .set_dual_tunnel(dual_tunnel)

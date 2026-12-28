@@ -122,6 +122,8 @@ if [ "$PKG_UPGRADE" != "1" ]; then
     for ip_cmd in "ip" "ip -6"; do
         while $ip_cmd rule del fwmark 0x14d lookup 333 2>/dev/null; do :; done
         while $ip_cmd rule del fwmark 0x14e lookup main 2>/dev/null; do :; done
+        while $ip_cmd rule del fwmark 0x14f lookup 335 2>/dev/null; do :; done
+        while $ip_cmd rule del fwmark 0x14f unreachable 2>/dev/null; do :; done
     done
 fi
 
@@ -135,9 +137,12 @@ if [ "$PKG_UPGRADE" != "1" ]; then
     uci -q delete firewall.nym_lan_fwd
     uci -q delete firewall.nym_zone
     uci commit firewall 2>/dev/null
-    # The split-tunnel drop-in the rpcd bridge writes; fw4 includes every
-    # file in /etc/nftables.d, so it goes before the reload.
-    rm -f /etc/nftables.d/30-nym-split.nft 2>/dev/null
+    # The split-tunnel table the rpcd bridge writes (up to 1.36 a drop-in
+    # inside fw4's own); fw4 loads both files, so they go before the reload.
+    # The list stays in /etc/config/nym-vpn; the next start renders it again.
+    rm -f /usr/share/nftables.d/ruleset-post/30-nym-split.nft \
+        /etc/nftables.d/30-nym-split.nft 2>/dev/null
+    nft delete table inet nym_split 2>/dev/null
     if [ -x /etc/init.d/firewall ]; then
         /etc/init.d/firewall reload >/dev/null 2>&1
     fi
@@ -160,12 +165,14 @@ if [ "$PKG_UPGRADE" != "1" ]; then
         uci -q delete dhcp.@dnsmasq[0].resolvfile
         uci -q commit dhcp
     fi
-    # The split-tunnel domain sets the rpcd bridge adds to dhcp.
-    if uci -q get dhcp.nym_split_ipset >/dev/null; then
-        uci -q delete dhcp.nym_split_ipset
+    # The split-tunnel domain sets the rpcd bridge adds to dhcp: one section
+    # per domain, two shared ones up to 1.36.
+    for ipset_sec in $(uci -q show dhcp | sed -nE \
+        's/^dhcp\.(nym_dom_[0-9a-f]+|nym_split_ipset|nym_mixnet_ipset)=ipset$/\1/p'); do
+        uci -q delete "dhcp.$ipset_sec"
         uci -q commit dhcp
         nym_dnsmasq_restart=1
-    fi
+    done
     if [ -e /tmp/dnsmasq.d/nym-adblock.conf ]; then
         rm -f /tmp/dnsmasq.d/nym-adblock.conf
         nym_dnsmasq_restart=1

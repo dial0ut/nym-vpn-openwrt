@@ -232,7 +232,7 @@ nym-vpn-network-config = { path = "crates/nym-vpn-network-config" }
 nym-vpn-proto = { path = "crates/nym-vpn-proto" }
 nym-vpn-store = { path = "crates/nym-vpn-store" }
 nym-wg-gotatun = { path = "crates/nym-wg-gotatun" }
-# Pinned at 0.8.1. default-features = false keeps aws-lc-rs out (default AEAD
+# Pinned at 0.10.3. default-features = false keeps aws-lc-rs out (default AEAD
 # backend since 0.6.0; aws-lc-sys needs cmake + a C toolchain in the musl cross
 # environment) — we stay on ring.
 gotatun = { git = "https://github.com/mullvad/gotatun", rev = "c541472b40ec489ba7bdfd048512e89e556c7a3c", default-features = false, features = ["device", "tun", "ring"] }

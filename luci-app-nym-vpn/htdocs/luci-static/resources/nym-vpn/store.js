@@ -114,9 +114,9 @@ return baseclass.extend({
     setBusy: function(busy) { this.busy = !!busy; },
     isBusy: function() { return this.busy; },
 
-    // Flows that already know where the daemon ended up (a connect or
-    // disconnect they drove) pre-set the previous state so the next poll is
-    // not read as a transition.
+    // A connect flow that knows where the daemon ended up pre-sets the
+    // previous state so the next poll is not read as a transition. Not for a
+    // disconnect: the pickers refill on that one.
     markState: function(state) { this.prevState = state; },
     markTunnelError: function(reason) { this.prevTunnelError = reason || ''; },
 

@@ -2,7 +2,7 @@
 # restores them into the new image. /etc/nym is the account (mnemonic,
 # device keys, ticket databases with their -wal/-shm files) and the daemon
 # settings, including the kill-switch flag the boot guard reads. The split
-# tunnel's fw4 include travels with the dhcp ipset section that refers to it.
+# tunnel's nft table travels with the dhcp ipset sections that refer to it.
 /etc/config/nym-vpn
 /etc/nym/
-/etc/nftables.d/30-nym-split.nft
+/usr/share/nftables.d/ruleset-post/30-nym-split.nft

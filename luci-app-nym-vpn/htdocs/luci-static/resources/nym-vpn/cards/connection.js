@@ -320,6 +320,14 @@ return baseclass.extend({
             E('span', { 'class': 'nym-othergw-arrow', 'aria-hidden': 'true' }, '→'),
             otherExit
         ]);
+        // From Fast these are the mixnet tunnel's gateways, so a pair it
+        // refuses is reported here, next to Change.
+        var otherWarning = E('div', { 'class': 'nym-note nym-note-warn nym-othergw-warning', 'role': 'status', 'style': 'display: none' });
+        var syncOtherWarning = function() {
+            var text = fast() ? api.sideTunnelRefusal(store.status) : '';
+            otherWarning.textContent = text;
+            otherWarning.style.display = text ? 'block' : 'none';
+        };
         var otherPanel = E('div', { 'class': 'nym-othergw-panel', 'style': 'display: none' }, [
             E('div', { 'class': 'nym-othergw-sides' }, [otherHosts.entry, otherHosts.exit])
         ]);
@@ -333,6 +341,7 @@ return baseclass.extend({
                 : 'Fast mode connects through these.';
             otherEntry.textContent = cfg ? gatewayPicker.describeSide(cfg, 'entry') : '—';
             otherExit.textContent = cfg ? gatewayPicker.describeSide(cfg, 'exit') : '—';
+            syncOtherWarning();
         };
 
         var setOtherOpen = function(on) {
@@ -394,7 +403,7 @@ return baseclass.extend({
             E('button', { 'type': 'button', 'class': 'nym-btn nym-btn-secondary', 'id': 'nym-othergw-cancel', 'click': discardOther }, 'Cancel'),
             otherSave
         ]));
-        var otherLine = E('div', { 'class': 'nym-othergw', 'id': 'nym-othergw' }, [otherSummary, otherPanel]);
+        var otherLine = E('div', { 'class': 'nym-othergw', 'id': 'nym-othergw' }, [otherSummary, otherWarning, otherPanel]);
         store.on('gateway-pair', function(ev) {
             if (ev.tunnel === other().tunnel) summarizeOther();
         });
@@ -634,6 +643,7 @@ return baseclass.extend({
         }
 
         store.on('status', onStatus);
+        store.on('status', syncOtherWarning);
 
         return statusHero;
     }

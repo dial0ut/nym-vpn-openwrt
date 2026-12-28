@@ -95,6 +95,16 @@ var isIndependenceError = function(reason) {
         reason.replace(/[^a-z]/gi, '').toLowerCase() === 'needsrelaxedindependencecriteria';
 };
 
+// Why the mixnet tunnel beside Fast mode refuses to connect, or '' when it
+// does not: its gateway pair fails the independence criteria.
+var sideTunnelRefusal = function(status) {
+    var side = status && status.connected && status.side_tunnel;
+    if (!side || side.state !== 'not_independent') return '';
+    return 'The mixnet tunnel does not connect: the Mixnet entry and exit gateways are not independent' +
+        (side.violated ? ' (' + side.violated + ')' : '') +
+        '. Choose others, or turn off Gateway Independence in Tunnel Settings.';
+};
+
 // Derive account flags from an `account get` result. A leftover device
 // identity paired with a LoggedOut/cleared state must NOT read as logged
 // in — that is the 1.27.1 desync where the Account card offered "Sign out"
@@ -142,6 +152,7 @@ return baseclass.extend({
     familyOf: familyOf,
     sameFamily: sameFamily,
     isIndependenceError: isIndependenceError,
+    sideTunnelRefusal: sideTunnelRefusal,
     computeAccountFlags: computeAccountFlags,
 
     // Client-side bound on the pre-connect check; the daemon bounds it too.
@@ -267,6 +278,10 @@ return baseclass.extend({
     // stealth_api, always_on} as 'on'/'off'.
     tunnelSet: function(cfg) {
         return rpc.tunnelSet(cfg.ipv6, cfg.two_hop, cfg.killswitch, cfg.circumvention, cfg.legacy_split_tunnel, cfg.stealth_api, cfg.always_on);
+    },
+
+    mixnetThroughFastSet: function(enabled) {
+        return rpc.mixnetThroughFastSet(enabled ? 'on' : 'off');
     },
 
     // key is 'enabled' (gateway_independence) or 'notifications'

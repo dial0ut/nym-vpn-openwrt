@@ -17,11 +17,19 @@ the GitHub release notes.
   **Mixnet** instead of bypassing the VPN. While such an entry exists and the
   VPN is connected in Fast mode, the router runs a mixnet tunnel beside the
   fast one for those devices and domains; everything else stays on fast mode,
-  which never drops when the mixnet tunnel starts, stops or fails. Mixnet
-  routes never fall back to the fast tunnel or the WAN, kill-switch on or
-  off, and a mixnet device's DNS goes through the mixnet too. Gateways are
-  picked automatically. `nym-vpnc tunnel set --dual-tunnel on` runs the
-  mixnet tunnel for traffic marked `0x14f` by hand. See the Dual Tunnel guide.
+  which never drops when the mixnet tunnel starts, stops or fails. While
+  connected, mixnet routes never fall back to the fast tunnel or the WAN,
+  kill-switch on or off, and a mixnet device's DNS goes through the mixnet
+  too. With Gateway Independence on, the mixnet tunnel refuses an entry and
+  exit of the same operator, network or subnet, as Mixnet mode does, and LuCI
+  and `nym-vpnc status` say why. `nym-vpnc tunnel set --dual-tunnel on` runs
+  the mixnet tunnel for traffic marked `0x14f` by hand. See the Dual Tunnel
+  guide.
+- The dual tunnel's mixnet side connects through the fast tunnel, so that its
+  entry gateway does not see your address. **Reach the Mixnet Through Fast
+  Mode**, in LuCI beside the mixnet routes, or `nym-vpnc tunnel set
+  --mixnet-through-fast off` makes it connect straight from the WAN instead,
+  as Mixnet mode does.
 - Fast and Mixnet mode each keep their own entry and exit gateways. A
   **Fast | Mixnet** switch on top of the LuCI connection panel picks the
   mode, and the pickers under it show that mode's gateways, remembering your
@@ -38,6 +46,9 @@ the GitHub release notes.
 
 - The Two-Hop switch left LuCI's Tunnel Settings; the Fast | Mixnet switch
   on the connection panel replaces it.
+- LuCI's split-tunnel rules moved out of the router's own firewall table into
+  one of their own, `inet nym_split`. Changing the list no longer reloads the
+  firewall. The update moves an existing list by itself.
 - The Nym network libraries moved from the `2026.11-xynomizithra` release to
   `2026.22-istanbul`, the release upstream NymVPN builds on.
 - Fast mode needs much less CPU for the same traffic: on an x86 test router
@@ -85,6 +96,16 @@ the GitHub release notes.
   score in place of its mixnet score.
 - A failed "downloaded" confirmation to the VPN API no longer fails a
   ticketbook import that already succeeded.
+- Removing one bypass domain from the split-tunnel list, or a
+  `firewall restart`, sent the remaining domains through the VPN until each
+  device looked them up again. They keep their route now.
+- After removing and reinstalling the package, LuCI listed the split-tunnel
+  entries as active but nothing applied them until the next edit. The service
+  now applies the list whenever it starts, which also covers a list restored
+  from a backup.
+- After disconnecting on a LuCI page that was opened while connected, the
+  gateway pickers stayed empty and **Connect** asked for a country. They show
+  the saved gateways now.
 - LuCI said mixnet routes have no connection while the VPN is disconnected;
   with the kill-switch off they use the normal connection, and the note now
   says so.

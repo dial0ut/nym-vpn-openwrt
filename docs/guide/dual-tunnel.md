@@ -15,7 +15,7 @@ disabling the last mixnet route stops it. Neither change drops the fast tunnel, 
 network does not notice.
 
 A line above the list says what the mixnet routes have right now: the mixnet tunnel is up (with
-its exit), connecting, or the VPN is disconnected.
+its exit), connecting, refused (see *Gateways* below), or the VPN is disconnected.
 
 ## What to expect
 
@@ -32,16 +32,30 @@ its exit), connecting, or the VPN is disconnected.
   `127.0.0.1`, a Pi-hole) cannot be reached through the mixnet, so mixnet devices skip it.
   For a mixnet **domain** the lookup still goes through the router's dnsmasq and the fast tunnel;
   only the connections to it use the mixnet.
+- **A mixnet domain starts with its next lookup.** The router learns a domain's addresses when a
+  device looks the name up. A device that already knew the address when you added the domain, or
+  when the router restarted, keeps using the fast tunnel for it until it looks the name up again.
+  For a device whose traffic must never take the fast tunnel, route the device, not the domain.
 - **Your address stays hidden from the mixnet entry.** The mixnet tunnel reaches its entry gateway
   through the fast tunnel, so the entry sees the fast tunnel's exit address, not yours. As a
   consequence its traffic, cover traffic included, also counts against the fast tunnel's bandwidth.
+  You can [turn this off](#reaching-the-mixnet-from-the-wan). While on, it holds with [legacy split tunneling](split-tunneling.md#legacy-split-tunneling-inclusive-pbr)
+  too, where the rest of your traffic uses the WAN.
 - **Gateways are yours to choose.** The mixnet routes use the Mixnet gateways, the same pair
   Mixnet mode uses: in LuCI the **Mixnet gateways** line under the Connect button, or
   `nym-vpnc gateway set --tunnel mixnet …`. **Automatic** (the default) picks a mixnet entry and
-  exit that are never one of the fast tunnel's two gateways, with your gateway independence
-  criteria applied. A gateway pinned for both tunnels cannot work: the mixnet tunnel then fails
-  and says so in the log. Changing the pair reconnects only the mixnet tunnel. After a failure the
-  mixnet tunnel retries with backoff, avoiding the failed entry gateway for 20 minutes.
+  exit that are never one of the fast tunnel's two gateways. The fast tunnel in turn leaves gateways
+  pinned here alone, unless your Fast selection offers nothing else: it carries the whole network,
+  so it goes first. A gateway both tunnels need cannot work: the mixnet tunnel then fails and says
+  so in the log. Changing the pair reconnects
+  only the mixnet tunnel. After a failure the mixnet tunnel retries with backoff, avoiding the
+  failed entry gateway for 20 minutes.
+- **One operator never runs both ends.** With
+  [Gateway Independence](luci.md#gateway-independence) on, the default, the mixnet tunnel refuses an
+  entry and exit of the same operator (node family), network (ASN) or subnet, as Mixnet mode does.
+  It says why under the Connect button and above the list, and mixnet routes have no connection
+  until you pick other gateways or turn the setting off. *Connect anyway* for the fast tunnel's pair
+  does not extend to this one.
 - **Mixnet mode needs none of this.** With the whole VPN in Mixnet mode, mixnet routes simply
   follow the main tunnel.
 - **IPv6.** Mixnet devices get IPv6 through the mixnet only when IPv6 is enabled. Otherwise their
@@ -52,6 +66,22 @@ or newer (fw4), devices on the router's own network segment, and `dnsmasq-full` 
 
 Where routes overlap, the mixnet wins. A mixnet device stays in the mixnet even when it reaches
 a bypass domain, and a bypassed device reaching a mixnet domain uses the mixnet.
+
+## Reaching the mixnet from the WAN
+
+**Reach the Mixnet Through Fast Mode**, under the list while it has a mixnet route, is on by default.
+Off, the mixnet tunnel connects to its entry gateway straight from the WAN, which is what Mixnet mode
+always does. From the command line: `nym-vpnc tunnel set --mixnet-through-fast off`.
+
+| | On (default) | Off |
+|---|---|---|
+| The mixnet entry gateway sees | the fast tunnel's exit address | your address |
+| Your ISP sees | the fast tunnel | the fast tunnel and a connection to a mixnet gateway, which it can recognise or block |
+| Mixnet traffic | also counts against the fast tunnel, and is encrypted twice | does neither |
+
+The mixnet hides whom you talk to in both cases, and mixnet routes only ever leave through it. The
+mixnet tunnel belongs to the fast one in both cases too: when the fast tunnel reconnects, so does the
+mixnet tunnel. Changing the setting reconnects only the mixnet tunnel.
 
 ## Without LuCI
 
@@ -86,12 +116,13 @@ tunnel is up; in Mixnet mode it points at the main tunnel instead. When it is em
 packets meet the `unreachable` rule. Both rules exist for IPv4 and IPv6 whenever the VPN is
 connected, which is what makes the no-fallback guarantee independent of the kill-switch.
 
-LuCI's managed drop-in, `/etc/nftables.d/30-nym-split.nft`, marks mixnet routes with `0x14f` after
-the `0x14e` carve-outs (the last mark set wins), and adds a `nym_mixnet_dns` NAT chain that rewrites
-mixnet devices' DNS to the router into the public resolver. Mixnet domains fill the `nym_mixnet4`
-and `nym_mixnet6` sets through a `dhcp.nym_mixnet_ipset` section.
+LuCI's managed table, [`inet nym_split`](split-tunneling.md#the-managed-table), marks mixnet routes
+with `0x14f` after the `0x14e` carve-outs (the last mark set wins), and its `nym_mixnet_dns` chain
+rewrites mixnet devices' DNS to the router into the public resolver.
 
 `nym2` belongs to the `nym` firewall zone (`nym+`), which masquerades and forwards into it. With
 the kill-switch on, the connected policy admits it like the fast tunnel's devices while it is up.
-The mixnet tunnel's gateway connection carries no fwmark, so it follows the default route into the
-fast tunnel and needs no firewall opening of its own.
+The mixnet tunnel's gateway connection is bound to the fast tunnel's exit device (`nym1`), so it
+goes there whatever the routing tables say and needs no firewall opening of its own. With
+*Reach the Mixnet Through Fast Mode* off it carries the tunnel's own mark, `0x14d`, and leaves by the
+WAN; the kill-switch then admits the daemon, and nothing else, to the one entry gateway in use.

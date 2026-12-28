@@ -6,17 +6,26 @@
 //!
 //! The Connected state owns it, so a reconnect of the two-hop tunnel restarts
 //! it, while its own failures never touch the two-hop tunnel: it retries on
-//! its own. Its gateway connection carries no fwmark and rides the two-hop
-//! tunnel, so the mixnet entry never sees the home address and the
-//! kill-switch admits no endpoint for it. While it is down the marked traffic
-//! is unreachable; the routing rules guarantee that, not this task.
+//! its own. Its gateway connection is bound to the two-hop tunnel's exit
+//! device, so the mixnet entry never sees the home address, whatever the
+//! routing tables say, and the kill-switch admits no endpoint for it. With
+//! `mixnet_through_fast` off it leaves by the WAN instead, and the
+//! kill-switch admits the current entry for it. While the side tunnel is down
+//! the marked traffic is unreachable; the routing rules guarantee that, not
+//! this task.
 
 use std::{
-    net::IpAddr,
+    ffi::OsString,
+    net::{IpAddr, SocketAddr},
+    os::fd::{BorrowedFd, RawFd},
     sync::Arc,
     time::{Duration, Instant},
 };
 
+use nix::sys::socket::{
+    SetSockOpt,
+    sockopt::{BindToDevice, Mark},
+};
 use nym_common::trace_err_chain;
 use nym_connection_monitor::{ConnectionStatusEvent, TimingConfig};
 use nym_gateway_directory::{BlacklistedGateways, GatewayCacheHandle, NodeIdentity};
@@ -25,8 +34,7 @@ use nym_registration_client::{
     RegistrationMode, RegistrationResult,
 };
 use nym_vpn_lib_types::{
-    GatewayIndependence, GatewayLightInfo, MixnetConnectionData, NymAddress,
-    SideTunnelConnectionData, TunnelType,
+    GatewayLightInfo, MixnetConnectionData, NymAddress, SideTunnelConnectionData, TunnelType,
 };
 use nym_vpn_store::keys::wireguard::WireguardKeysDb;
 use time::OffsetDateTime;
@@ -38,6 +46,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     Error, NymConfig, Result, RouteHandler, TunnelMetadata, TunnelSettings,
+    gateway_ext::GatewayExt,
     tunnel::{self, SelectedGateways, mixnet},
     tunnel_monitor::{
         DEFAULT_TUN_MTU, REGISTRATION_CLIENT_STARTUP_TIMEOUT, TunnelMonitor, registration_node,
@@ -69,6 +78,19 @@ pub enum SideTunnelEvent {
     /// sessions in a row that did not last.
     Connecting { retry_attempt: u32 },
 
+    /// Down, and refusing to connect: the gateways the settings allow are
+    /// not independent of each other. Selection is retried all the same, as
+    /// the gateway directory changes.
+    NotIndependent { violated: String },
+
+    /// About to connect to an entry gateway over the WAN. The firewall must
+    /// admit `endpoints`, and no entry before it, before the reply. Not sent
+    /// when the connection goes through the two-hop tunnel.
+    EntrySelected {
+        endpoints: Vec<SocketAddr>,
+        reply_tx: oneshot::Sender<()>,
+    },
+
     /// The device exists and the side-tunnel table routes into it. The
     /// firewall must admit it before the reply: the tunnel starts then.
     InterfaceUp {
@@ -92,11 +114,24 @@ impl SideTunnelHandle {
     /// Returns once the routes and the device are gone, or after
     /// [`STOP_TIMEOUT`].
     pub async fn stop(self) {
+        self.stop_in_background().finished().await;
+    }
+
+    /// Does not wait. The mixnet client takes its leave of the exit gateway,
+    /// and over a two-hop tunnel that is gone that is 7 s of timeouts.
+    pub fn stop_in_background(self) -> StoppingSideTunnel {
         self.shutdown_token.cancel();
-        if tokio::time::timeout(STOP_TIMEOUT, self.join_handle)
-            .await
-            .is_err()
-        {
+        StoppingSideTunnel(self.join_handle)
+    }
+}
+
+/// A side tunnel on its way out. Until it has finished it holds the device
+/// and the mixnet identity, so whatever needs either waits for it.
+pub struct StoppingSideTunnel(JoinHandle<()>);
+
+impl StoppingSideTunnel {
+    pub async fn finished(self) {
+        if tokio::time::timeout(STOP_TIMEOUT, self.0).await.is_err() {
             tracing::warn!("Side tunnel did not stop within {STOP_TIMEOUT:?}");
         }
     }
@@ -109,6 +144,7 @@ pub struct SideTunnel {
     /// The two-hop tunnel's gateways, which take no role here: one operator
     /// must not see both the home address and the mixnet traffic.
     primary_gateways: [NodeIdentity; 2],
+    gateway_route: GatewayRoute,
     user_agent: UserAgent,
     route_handler: RouteHandler,
     gateway_cache_handle: GatewayCacheHandle,
@@ -126,11 +162,13 @@ impl SideTunnel {
         nym_config: NymConfig,
         tunnel_settings: TunnelSettings,
         primary_gateways: &SelectedGateways,
+        gateway_route: GatewayRoute,
         user_agent: UserAgent,
         route_handler: RouteHandler,
         gateway_cache_handle: GatewayCacheHandle,
         topology_service: VpnTopologyServiceHandle,
         wg_keys_db: WireguardKeysDb,
+        predecessor: Option<StoppingSideTunnel>,
     ) -> (SideTunnelHandle, mpsc::UnboundedReceiver<SideTunnelEvent>) {
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         let shutdown_token = CancellationToken::new();
@@ -141,6 +179,7 @@ impl SideTunnel {
                 primary_gateways.entry_gateway().identity,
                 primary_gateways.exit_gateway().identity,
             ],
+            gateway_route,
             user_agent,
             route_handler,
             gateway_cache_handle,
@@ -150,7 +189,7 @@ impl SideTunnel {
             event_tx,
             shutdown_token: shutdown_token.clone(),
         };
-        let join_handle = tokio::spawn(side_tunnel.run());
+        let join_handle = tokio::spawn(side_tunnel.run(predecessor));
 
         (
             SideTunnelHandle {
@@ -161,19 +200,24 @@ impl SideTunnel {
         )
     }
 
-    async fn run(mut self) {
+    async fn run(mut self, predecessor: Option<StoppingSideTunnel>) {
         // Sessions in a row that did not last; zero after a stable one.
         let mut retry_attempt = 0;
         self.send_event(SideTunnelEvent::Connecting { retry_attempt });
+        if let Some(predecessor) = predecessor {
+            predecessor.finished().await;
+        }
         loop {
             let session_token = self.shutdown_token.child_token();
             let outcome = Box::pin(self.run_session(&session_token)).await;
             session_token.cancel();
 
+            let mut violated = None;
             let stable = match outcome {
                 Ok(lifetime) => lifetime >= STABLE_SESSION,
                 Err(_) if self.shutdown_token.is_cancelled() => false,
                 Err(e) => {
+                    violated = violated_independence(&e);
                     trace_err_chain!(e, "Side tunnel attempt failed");
                     false
                 }
@@ -187,9 +231,12 @@ impl SideTunnel {
             } else {
                 retry_attempt.saturating_add(1)
             };
-            // Sent before the wait, so that the state reads "connecting"
-            // from the moment the tunnel is down.
-            self.send_event(SideTunnelEvent::Connecting { retry_attempt });
+            // Sent before the wait, so that the state is right from the moment
+            // the tunnel is down.
+            self.send_event(match violated {
+                Some(violated) => SideTunnelEvent::NotIndependent { violated },
+                None => SideTunnelEvent::Connecting { retry_attempt },
+            });
             let delay = retry_delay(retry_attempt);
             tracing::info!("Side tunnel down; retrying in {delay:?}");
             if self
@@ -209,6 +256,14 @@ impl SideTunnel {
     async fn run_session(&mut self, session_token: &CancellationToken) -> Result<Duration> {
         let selected_gateways = self.select_gateways(session_token).await?;
         let entry = selected_gateways.entry_gateway().identity;
+        if matches!(self.gateway_route, GatewayRoute::Wan { .. }) {
+            let endpoints = selected_gateways.entry_gateway().endpoints();
+            self.announce("entry gateway", |reply_tx| SideTunnelEvent::EntrySelected {
+                endpoints,
+                reply_tx,
+            })
+            .await;
+        }
 
         let registration = session_token
             .run_until_cancelled(Box::pin(self.register(&selected_gateways, session_token)))
@@ -242,33 +297,18 @@ impl SideTunnel {
                 );
             }
         }
-        let select = |criteria| {
-            tunnel::select_gateways(
-                self.gateway_cache_handle.clone(),
-                &self.blacklisted_entry_gateways,
-                &settings,
-                criteria,
-                self.wg_keys_db.clone(),
-                &self.primary_gateways,
-                session_token.child_token(),
-            )
-        };
-        match select(settings.independence_criteria(false)).await {
-            Err(tunnel::Error::SelectGateways(err))
-                if matches!(
-                    *err,
-                    GatewayDirectoryError::NeedsRelaxedIndependenceCriteria { .. }
-                ) =>
-            {
-                // Nobody is there to ask, as there is for the two-hop pair.
-                tracing::warn!(
-                    "No independent mixnet gateway pair; the side tunnel connects without the \
-                     independence criteria"
-                );
-                Ok(select(GatewayIndependence::disabled()).await?)
-            }
-            result => Ok(result?),
-        }
+        // A pair that fails the criteria is refused, as in Mixnet mode. The
+        // "connect anyway" of a two-hop session was about the two-hop pair.
+        Ok(tunnel::select_gateways(
+            self.gateway_cache_handle.clone(),
+            &self.blacklisted_entry_gateways,
+            &settings,
+            settings.independence_criteria(false),
+            self.wg_keys_db.clone(),
+            &self.primary_gateways,
+            session_token.child_token(),
+        )
+        .await?)
     }
 
     async fn register(
@@ -294,6 +334,7 @@ impl SideTunnel {
             .network
             .clone();
 
+        let gateway_route = self.gateway_route.clone();
         let ticket_provider = crate::ticket_provider::spawn(
             self.nym_config.data_path.as_deref(),
             &nym_network,
@@ -322,8 +363,7 @@ impl SideTunnel {
             .custom_topology_provider(Box::new(self.topology_service.make_topology_provider()))
             .network_env(nym_network)
             .cancel_token(session_token.child_token())
-            // No fwmark: the gateway connection rides the two-hop tunnel.
-            .connection_fd_callback(Arc::new(|_fd| {}))
+            .connection_fd_callback(Arc::new(move |fd| gateway_route.apply(fd)))
             .build();
 
         let registration_client = Box::pin(RegistrationClientBuilder::new(config).build()).await?;
@@ -397,7 +437,11 @@ impl SideTunnel {
             return Err(Error::AddRoutes(e));
         }
         tracing::info!("Side tunnel device {SIDE_TUNNEL_INTERFACE} is up");
-        self.announce_interface_up(metadata).await;
+        self.announce("interface up", |reply_tx| SideTunnelEvent::InterfaceUp {
+            metadata,
+            reply_tx,
+        })
+        .await;
 
         let mixnet_client_token = registration.mixnet_client.cancellation_token();
         let tunnel_token = session_token.child_token();
@@ -510,11 +554,16 @@ impl SideTunnel {
             .unwrap_or(DEFAULT_TUN_MTU)
     }
 
-    async fn announce_interface_up(&mut self, metadata: TunnelMetadata) {
+    /// Returns once the firewall has followed the event.
+    async fn announce(
+        &self,
+        what: &str,
+        event: impl FnOnce(oneshot::Sender<()>) -> SideTunnelEvent,
+    ) {
         let (reply_tx, reply_rx) = oneshot::channel();
-        self.send_event(SideTunnelEvent::InterfaceUp { metadata, reply_tx });
+        self.send_event(event(reply_tx));
         if tokio::time::timeout(REPLY_TIMEOUT, reply_rx).await.is_err() {
-            tracing::warn!("Side tunnel interface up reply timeout");
+            tracing::warn!("Side tunnel {what} reply timeout");
         }
     }
 
@@ -529,6 +578,60 @@ impl SideTunnel {
     fn send_event(&self, event: SideTunnelEvent) {
         // The Connected state stops listening before it stops the tunnel.
         let _ = self.event_tx.send(event);
+    }
+}
+
+/// How the gateway connection leaves the router.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub enum GatewayRoute {
+    /// Through the two-hop tunnel's exit device. By device, not by the default
+    /// route: legacy split tunneling withholds that route, and without IPv6 in
+    /// the tunnel there is none for IPv6. Either would leave by the WAN.
+    TwoHopTunnel { interface: OsString },
+
+    /// By the WAN, with the mark that keeps traffic out of the two-hop tunnel.
+    Wan { fwmark: u32 },
+}
+
+impl GatewayRoute {
+    /// For a socket that has not connected yet.
+    fn apply(&self, fd: RawFd) {
+        // SAFETY: the caller owns the socket and keeps it open for the call.
+        let socket = unsafe { BorrowedFd::borrow_raw(fd) };
+        let fwmark = match self {
+            Self::TwoHopTunnel { interface } => {
+                let Err(err) = BindToDevice.set(&socket, interface) else {
+                    return;
+                };
+                // The device goes with the two-hop tunnel, and this session
+                // with it. The mark makes the connection fail until then:
+                // nothing but the side tunnel itself carries it.
+                tracing::warn!(
+                    "Could not bind the side tunnel's gateway socket to {interface:?}: {err}"
+                );
+                &nym_routing::SIDE_TUNNEL_FWMARK
+            }
+            Self::Wan { fwmark } => fwmark,
+        };
+        if let Err(err) = Mark.set(&socket, fwmark) {
+            tracing::error!("Could not set fwmark on the side tunnel's gateway socket: {err}");
+        }
+    }
+}
+
+/// The criteria that ruled the gateway pair out, when that is what failed.
+fn violated_independence(error: &Error) -> Option<String> {
+    let Error::Tunnel(error) = error else {
+        return None;
+    };
+    let tunnel::Error::SelectGateways(error) = error.as_ref() else {
+        return None;
+    };
+    match error.as_ref() {
+        GatewayDirectoryError::NeedsRelaxedIndependenceCriteria { violated } => {
+            Some(violated.clone())
+        }
+        _ => None,
     }
 }
 
@@ -570,5 +673,67 @@ mod tests {
         assert_eq!(retry_delay(4), INITIAL_RETRY_DELAY * 16);
         assert_eq!(retry_delay(5), MAX_RETRY_DELAY);
         assert_eq!(retry_delay(u32::MAX), MAX_RETRY_DELAY);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stopping_in_the_background_leaves_the_wait_to_the_next_one() {
+        const LEAVE: Duration = Duration::from_secs(7);
+        let shutdown_token = CancellationToken::new();
+        let token = shutdown_token.clone();
+        let handle = SideTunnelHandle {
+            shutdown_token,
+            join_handle: tokio::spawn(async move {
+                token.cancelled().await;
+                tokio::time::sleep(LEAVE).await;
+            }),
+        };
+        let started = tokio::time::Instant::now();
+        let stopping = handle.stop_in_background();
+        assert_eq!(started.elapsed(), Duration::ZERO);
+        stopping.finished().await;
+        assert_eq!(started.elapsed(), LEAVE, "told to stop, and waited for");
+
+        // One that hangs is waited for within bounds.
+        let hung = StoppingSideTunnel(tokio::spawn(std::future::pending()));
+        let started = tokio::time::Instant::now();
+        hung.finished().await;
+        assert_eq!(started.elapsed(), STOP_TIMEOUT);
+    }
+
+    #[test]
+    fn only_a_related_pair_counts_as_a_refusal() {
+        let select = |error| Error::from(tunnel::Error::SelectGateways(Box::new(error)));
+        assert_eq!(
+            violated_independence(&select(
+                GatewayDirectoryError::NeedsRelaxedIndependenceCriteria {
+                    violated: "same node family".to_owned(),
+                }
+            )),
+            Some("same node family".to_owned())
+        );
+        assert_eq!(
+            violated_independence(&select(GatewayDirectoryError::SameEntryAndExitGateway {
+                identity: "id".to_owned(),
+            })),
+            None
+        );
+        assert_eq!(
+            violated_independence(&Error::from(tunnel::Error::Cancelled)),
+            None
+        );
+    }
+
+    /// Unprivileged since Linux 5.7.
+    #[test]
+    fn the_gateway_socket_is_bound_to_the_two_hop_device() {
+        use nix::sys::socket::getsockopt;
+        use std::os::fd::AsRawFd;
+
+        let socket = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+        GatewayRoute::TwoHopTunnel {
+            interface: OsString::from("lo"),
+        }
+        .apply(socket.as_raw_fd());
+        assert_eq!(getsockopt(&socket, BindToDevice).unwrap(), "lo");
     }
 }

@@ -100,6 +100,14 @@ return baseclass.extend({
         params: ['gateway_independence', 'family_reminders']
     }),
 
+    // Also on tunnel_set: how the mixnet tunnel beside Fast mode reaches its
+    // entry gateway ('on' = through the fast tunnel).
+    mixnetThroughFastSet: rpc.declare({
+        object: 'nym-vpn',
+        method: 'tunnel_set',
+        params: ['mixnet_through_fast']
+    }),
+
     // Shares the tunnel_set ubus method so no new ACL surface is needed.
     mixnetTuningSet: rpc.declare({
         object: 'nym-vpn',

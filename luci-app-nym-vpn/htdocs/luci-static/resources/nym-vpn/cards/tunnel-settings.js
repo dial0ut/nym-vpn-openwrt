@@ -154,7 +154,7 @@ return baseclass.extend({
             title: 'Gateway Independence',
             tag: 'reconnect',
             desc: 'Requires entry and exit from different operators.',
-            more: 'Entry and exit must be run by different operators (node families), in different networks (ASNs) and different subnets, so no single operator sees both ends of the tunnel. On by default; the daemon refuses a pair that fails. Off allows any combination.',
+            more: 'Entry and exit must be run by different operators (node families), in different networks (ASNs) and different subnets, so no single operator sees both ends of the tunnel. On by default; the daemon refuses a pair that fails. It covers the Fast gateways and the Mixnet gateways, the ones mixnet routes use included. Off allows any combination.',
             docs: 'gateway-independence',
             // Shown only when a real tunnel_get reply lacks the field, i.e.
             // the daemon predates the feature.

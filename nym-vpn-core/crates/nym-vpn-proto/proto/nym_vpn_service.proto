@@ -317,6 +317,9 @@ message VpnServiceConfig {
   // WireGuard pair. A daemon predating the fields leaves them unset.
   EntryNode mixnet_entry_point = 35;
   ExitNode mixnet_exit_point = 36;
+  // Whether the dual tunnel's mixnet side reaches its entry gateway through
+  // the two-hop tunnel rather than straight from the WAN.
+  bool mixnet_through_fast = 37;
 }
 
 // Which relations between the entry and the exit gateway rule a pair out.
@@ -537,9 +540,16 @@ message SideTunnelState {
     MixnetConnectionData tunnel = 4;
   }
 
+  // Refused: the gateway pair fails the gateway independence criteria.
+  message NotIndependent {
+    // The criteria that fail, as text.
+    string violated = 1;
+  }
+
   oneof state {
     Connecting connecting = 1;
     Up up = 2;
+    NotIndependent not_independent = 3;
   }
 }
 
@@ -1128,6 +1138,7 @@ service NymVpnService {
   // Always On: connect on daemon start and keep the tunnel up until told otherwise
   rpc SetAlwaysOn (google.protobuf.BoolValue) returns (google.protobuf.Empty) {}
   rpc SetDualTunnel (google.protobuf.BoolValue) returns (google.protobuf.Empty) {}
+  rpc SetMixnetThroughFast (google.protobuf.BoolValue) returns (google.protobuf.Empty) {}
   rpc GetAlwaysOnStatus (google.protobuf.Empty) returns (AlwaysOnStatus) {}
   // Switch every gateway independence criterion on or off at once
   rpc SetEnableGatewayIndependence (google.protobuf.BoolValue) returns (google.protobuf.Empty) {}

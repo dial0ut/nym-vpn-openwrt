@@ -152,6 +152,10 @@ async function scenarioStructure() {
   check(byId(t2, 'killswitch-toggle').disabled && byId(t2, 'killswitch-row').style.opacity === '0.5', 'legacy split on: kill-switch disabled and dimmed');
   check(q(t2, '.nym-inbound-section').style.display === 'none' && q(t2, '.nym-split-section').style.display === 'none', 'legacy split on: inbound and split sections hidden');
   check(byId(t2, 'legacy-split-note').style.display === 'block' && /luci-app-pbr/.test(byId(t2, 'legacy-split-note').textContent), 'legacy split on: PBR note stands in for the exclusions');
+  check(!/mixnet/.test(byId(t2, 'legacy-split-note').textContent), 'legacy split on, no mixnet route: nothing about them');
+  const t2m = setup({ init: baseInit({ tunnel_config: { two_hop: 'on', legacy_split_tunnel: 'on', killswitch: 'off' },
+      split_exclusions: [{ id: 'x1', type: 'client', mac: 'aa:bb:cc:dd:ee:ff', enabled: 1, via: 'mixnet' }] }) });
+  check(/routed via the mixnet still use it/.test(byId(t2m, 'legacy-split-note').textContent), 'legacy split on: the hidden mixnet routes still apply, and the note says so');
 }
 
 // The cards carry one short clause per row; the full explanation sits behind
@@ -168,7 +172,7 @@ async function scenarioDisclosure() {
 
   const rowsWithMore = qa(t, '.nym-toggle-row').filter((r) => r.querySelector('.nym-more'));
   const titles = rowsWithMore.map((r) => r.querySelector('.nym-toggle-title').textContent);
-  check(eq(titles, ['Always On', 'Kill-Switch', 'Gateway Independence', 'Server Family Reminders', 'Circumvention Transports', 'Stealth API Connect', 'IPv6', 'Legacy Split Tunneling (PBR)', 'Disable Poisson Delays', 'Disable Background Cover Traffic', 'Custom DNS', 'Ad Blocking']), 'long-form text behind an expander on every switch row: ' + JSON.stringify(titles));
+  check(eq(titles, ['Always On', 'Kill-Switch', 'Gateway Independence', 'Server Family Reminders', 'Circumvention Transports', 'Stealth API Connect', 'IPv6', 'Reach the Mixnet Through Fast Mode', 'Legacy Split Tunneling (PBR)', 'Disable Poisson Delays', 'Disable Background Cover Traffic', 'Custom DNS', 'Ad Blocking']), 'long-form text behind an expander on every switch row: ' + JSON.stringify(titles));
   check(rowsWithMore.every((r) => {
     const b = r.querySelector('.nym-toggle-head .nym-info-btn');
     const p = r.querySelector('.nym-more');
@@ -336,33 +340,29 @@ async function scenarioPickers() {
   const fams = qa(t, '.nym-gateway-option-family').map((c) => c.textContent).filter((s) => s);
   check(rows.length === 5, 'entry (3 incl. random) + exit (2 incl. random) rows rendered: ' + rows.length);
   check(fams.length === 2 && fams.every((c) => c === 'Acme Ops'), 'family text only on rows with one: ' + JSON.stringify(fams));
-  // Equal-height rows: every row (Random included, family or not) has the
-  // same line slots — name, telemetry, family — and the theme gives the name
-  // a two-line minimum and the two lines a one-line minimum.
-  const lineSig = (r) => ['name', 'meta', 'family'].map((k) => r.querySelectorAll('.nym-gateway-option-' + k).length).join('');
-  const gatewayRows = rows.filter((r) => !r.classList.contains('compact'));
-  const randomRows = rows.filter((r) => r.classList.contains('compact'));
-  check(gatewayRows.every((r) => lineSig(r) === '111'), 'every gateway row has exactly one name, telemetry and family line: ' + JSON.stringify(gatewayRows.map(lineSig)));
-  check(randomRows.length === 2 && randomRows.every((r) => lineSig(r) === '110' && r === r.parentNode.firstElementChild), 'the Random row is compact (no family slot) and first in each list');
-  check(qa(t, '.nym-gateway-option-family').length === gatewayRows.length && qa(t, '.nym-gateway-option-family').filter((f) => !f.textContent).every((f) => !f.title), 'family line rendered on every row, empty and untitled when unknown');
+  // Two-line rows: every row has a single-line ellipsised name and a single
+  // telemetry/meta line (family and city sit inline inside meta when known).
+  const gatewayRows = rows.slice(1).filter((r) => !r.querySelector('.nym-gateway-option-note'));
+  const randomRows = rows.filter((r) => r.querySelector('.nym-gateway-option-note'));
+  check(gatewayRows.length === 3 && gatewayRows.every((r) => r.querySelectorAll('.nym-gateway-option-name').length === 1 && r.querySelectorAll('.nym-gateway-option-meta').length === 1 && r.querySelectorAll('.nym-gateway-tier').length === 1), 'every gateway row has a name, tier and telemetry line');
+  check(randomRows.length === 2 && randomRows.every((r) => r === r.parentNode.firstElementChild && !r.querySelector('.nym-gateway-tier')), 'the Random row has no tier and sits first in each list');
+  check(qa(t, '.nym-gateway-option-family').every((f) => f.parentNode.classList.contains('nym-gateway-option-meta')), 'family sits inline inside the telemetry line when present');
   check(qa(t, '.nym-gateway-option-perf').length === 3, 'performance lines intact');
   // Ledger row: the bridge's "High (load: Low, uptime: 99%)" is split into a
-  // tier label in the status column and a telemetry line under the name.
+  // tier label on line 1 and a telemetry line under the name.
   const tiers = qa(t, '.nym-gateway-tier').map((e) => e.textContent + '/' + e.className.replace('nym-gateway-tier ', ''));
   check(eq(tiers, ['High/high', 'Medium/medium', 'High/high']), 'tier labels and classes from the performance string: ' + JSON.stringify(tiers));
   check(qa(t, '.nym-gateway-option-perf')[0].textContent === 'load low · uptime 99%', 'telemetry line parsed from the performance string');
   check(qa(t, '.nym-gateway-tier')[0].title === 'High (load: Low, uptime: 99%)', 'raw performance string kept in the tier title');
   check(qa(t, '.nym-gateway-option-name').every((e) => e.title === e.textContent), 'every name carries its full text in a title');
-  check(qa(t, '.nym-gateway-option-status').every((s) => s.parentNode.classList.contains('nym-gateway-option') && s.previousElementSibling.classList.contains('nym-gateway-option-name') && s.nextElementSibling.classList.contains('nym-gateway-option-meta')), 'row order: name, status column, telemetry line');
-  check(qa(t, '.nym-gateway-option-family').every((f) => f.parentNode.classList.contains('nym-gateway-option') && f.previousElementSibling.classList.contains('nym-gateway-option-meta')), 'family is its own last line of the row');
+  check(gatewayRows.every((r) => r.querySelector('.nym-gateway-option-name').nextElementSibling.classList.contains('nym-gateway-tier') && r.querySelector('.nym-gateway-tier').nextElementSibling.classList.contains('nym-gateway-option-meta')), 'row order: name, tier, telemetry line');
   check(qa(t, '.nym-gateway-option-icon').length === 0, 'signal-bars icon column gone');
   check(rows[0].querySelector('.nym-gateway-option-note') !== null && rows[0].querySelector('.nym-gateway-tier') === null, 'Random row has a note and no tier');
   check(qa(t, '.nym-gateway-option').every((r) => /--i:\d+/.test(r.getAttribute('style') || '')), 'rows carry the stagger index');
   const css = t.modules['nym-vpn.theme'].css;
-  check(/\.nym-gateway-ct-tag \{[^}]*flex-shrink: 0/.test(css) && /\.nym-gateway-option \{[^}]*grid-template-columns: minmax\(0, 1fr\) auto/.test(css) && /\.nym-gateway-option-name \{[^}]*min-width: 0/.test(css) && /\.nym-gateway-option-meta, \.nym-gateway-option-family \{[^}]*grid-column: 1 \/ -1/.test(css), 'theme: content-sized status column, shrinkable name, full-width telemetry/family lines');
-  check(/\.nym-gateway-option-name \{[^}]*-webkit-line-clamp: 2/.test(css) && !/\.nym-family-chip/.test(css), 'theme: two-line name clamp, chip style retired');
-  check(/\.nym-gateway-option-name \{[^}]*min-height: 2\.7em/.test(css) && /\.nym-gateway-option-meta, \.nym-gateway-option-family \{[^}]*min-height: 1\.4em/.test(css), 'theme: fixed two-line name slot and one-line telemetry/family slots');
-  check(/\.nym-gateway-option\.compact \.nym-gateway-option-name \{[^}]*min-height: 0/.test(css), 'theme: compact Random row drops the two-line name minimum');
+  check(/\.nym-gateway-ct-tag \{[^}]*flex-shrink: 0/.test(css) && /\.nym-gateway-option \{[^}]*grid-template-columns: minmax\(0, 1fr\) auto/.test(css) && /\.nym-gateway-option-name \{[^}]*min-width: 0/.test(css) && /\.nym-gateway-option-meta \{[^}]*grid-column: 1 \/ -1/.test(css), 'theme: content-sized right column, shrinkable name, full-width telemetry line');
+  check(/\.nym-gateway-option-name \{[^}]*white-space: nowrap;[^}]*text-overflow: ellipsis/.test(css) && !/\.nym-family-chip/.test(css), 'theme: single-line ellipsised name, chip style retired');
+  check(/\.nym-gateway-option-meta \{[^}]*min-height: 1\.4em/.test(css) && /\.nym-gateway-option\.tagged \.nym-gateway-option-meta \{[^}]*grid-column: 1/.test(css) && /\.nym-gateway-option-tags \{[^}]*grid-column: 2;[^}]*grid-row: 2/.test(css), 'theme: one-line telemetry slot, tagged rows share line 2 with tags');
   check(/\.nym-hero-gateway-row \{[^}]*grid-template-columns: minmax\(0, 1fr\) 200px minmax\(0, 1fr\)/.test(css) && !/\.nym-hero-gateway-panel \{[^}]*max-width: 280px/.test(css) && /max-width: 960px\) \{\s*\.nym-hero-gateway-row \{[^}]*"center center" "entry exit"/.test(css) && /max-width: 700px\) \{\s*\.nym-hero-gateway-row \{[^}]*"center" "entry" "exit"/.test(css), 'theme: hero grid with a 200px ring column, pickers unconstrained, ring-on-top mid layout, single column on phones');
   const entrySel = countrySel(t, 'entry');
   check(Array.from(entrySel.options).some((o) => o.value === 'DE' && /\(2\)/.test(o.textContent)), 'country dropdown counts intact');
@@ -381,7 +381,7 @@ async function scenarioPickers() {
   const last = entryRows[entryRows.length - 1];
   check(last.classList.contains('disabled') && last.querySelector('input').disabled && /No CT/.test(last.textContent), 'CT on: bridges:false entry gateway disabled with No CT badge');
   const ctTag = last.querySelector('.nym-gateway-ct-tag');
-  check(ctTag && ctTag.parentNode.classList.contains('nym-gateway-option-status') && !last.querySelector('.nym-gateway-option-name .nym-gateway-ct-tag') && ctTag.title.length > 0, 'No CT is its own tag in the status column, under the tier, with an explanatory title');
+  check(ctTag && ctTag.parentNode.classList.contains('nym-gateway-option-tags') && last.classList.contains('tagged') && !last.querySelector('.nym-gateway-option-name .nym-gateway-ct-tag') && ctTag.title.length > 0, 'No CT sits in the row tags slot, with an explanatory title');
   check(last.querySelector('.nym-gateway-option-name').textContent === 'alpha-two', 'No CT no longer rides inside the name text');
   check(entryRows.filter((r) => r.querySelector('.nym-gateway-ct-tag')).length === 1 && qa(t2, '.nym-gateway-ct-tag').length === 1, 'exactly one No CT tag, on the bridges:false row');
   const exitRows = Array.from(countrySel(t2, 'exit').closest('.nym-panel-picker').querySelectorAll('.nym-gateway-option'));
@@ -539,6 +539,20 @@ async function scenarioModeSwitch() {
   check(callsTo(tc, 'gateway_set').length === 1 && callsTo(tc, 'gateway_set')[0].tunnel === 'mixnet' && !modal(tc), 'connected Save: mixnet pair saved, no confirmation');
   check(callsTo(tc, 'tunnel_set').length === 0 && callsTo(tc, 'disconnect').length === 0 && modeButton(tc, 'Fast').classList.contains('active'), 'connected Save: no mode change, no disconnect');
   check(toasts(tc).indexOf('Mixnet gateways saved — the mixnet tunnel reconnects') !== -1, 'side tunnel running -> toast says only it reconnects');
+
+  // A pair the mixnet tunnel refuses is reported beside the gateways to
+  // change, and goes away with the refusal.
+  const REFUSED = Object.assign({}, CONNECTED, { mode: 'wireguard', side_tunnel: { state: 'not_independent', violated: 'same ASN, <b>same</b> node family' } });
+  const tn = setup({ init: baseInit({ status: REFUSED }), rpc: { status: REFUSED, gateway_get: gwGet, gateway_list_full: { gateways: GATEWAYS } } });
+  await sleep(80);
+  const refusal = q(tn, '.nym-othergw-warning');
+  check(refusal.style.display === 'block' && /same ASN, <b>same<\/b> node family/.test(refusal.textContent) && !refusal.querySelector('b'), 'refused mixnet pair: reason under the Mixnet gateways line, as text');
+  const nst = tn.require('nym-vpn.store');
+  nst.applyStatus(FAST_UP);
+  check(refusal.style.display === 'none' && refusal.textContent === '', 'mixnet tunnel up: no warning');
+  nst.applyStatus(REFUSED);
+  nst.applyStatus({ state: 'disconnected' });
+  check(refusal.style.display === 'none', 'disconnected: no warning');
 
   // Mixnet mode: the line edits the Fast pair.
   const tm = setup({ init: baseInit({ tunnel_config: Object.assign({}, TUNNEL, { two_hop: 'off' }) }), rpc: { gateway_get: gwGet, gateway_list_full: { gateways: GATEWAYS } } });
@@ -738,6 +752,24 @@ async function scenarioDisconnectAndCancel() {
   check(q(t, '.nym-uptime span').textContent === '--:--', 'uptime reset');
   check(qa(t, '.nym-gateway-empty').length === 2, 'gateway panels cleared');
 
+  // A page opened while connected (or connecting) never showed its pickers:
+  // they fill from the daemon now, and Connect finds a choice.
+  const saved = { entry_type: 'country', entry_country: 'DE', exit_type: 'country', exit_country: 'FR' };
+  for (const from of [CONNECTED, { state: 'connecting' }]) {
+    let now = from;
+    const tr = setup({ init: baseInit({ status: from }), rpc: {
+      status: () => now, gateway_get: saved, gateway_list_full: { gateways: GATEWAYS },
+      disconnect: () => { now = { state: 'disconnected' }; return { success: true }; },
+      connect: () => { now = CONNECTED; return { success: true }; } } });
+    await sleep(20);
+    actionBtn(tr).click();
+    await sleep(500);
+    check(countrySel(tr, 'entry').value === 'DE' && countrySel(tr, 'exit').value === 'FR', 'opened while ' + from.state + ', then disconnected: pickers show the saved pair');
+    actionBtn(tr).click();
+    await sleep(100);
+    check(callsTo(tr, 'connect').length === 1 && !toasts(tr).some((m) => /select a country/i.test(m)), 'opened while ' + from.state + ': Connect works without picking again');
+  }
+
   const t2 = setup({ init: baseInit({ status: { state: 'connecting' } }), rpc: { status: { state: 'disconnected' }, disconnect: { success: true } } });
   check(actionBtn(t2).textContent === 'Cancel', 'connecting at load -> Cancel');
   actionBtn(t2).click();
@@ -795,36 +827,17 @@ async function scenarioConnectedFamilies() {
 }
 
 async function scenarioLewes() {
-  section('Lewes protocol: session key exchange and gateway tag');
+  section('gateway tags legend and retired PQ labels');
+  // Post-quantum key exchange is on by default, so the kex line under the
+  // hop chain and the No PQ gateway tag were retired (v1.36.1).
   const pq = Object.assign({}, CONNECTED, { lewes_protocol: true });
   const t = setup({ init: baseInit({ status: pq }), rpc: { status: pq } });
-  const kex = q(t, '.nym-kex-label');
-  check(kex.textContent === 'Post-quantum key exchange' && kex.classList.contains('pq') && kex.title.length > 0, 'LP session: post-quantum label, highlighted, with a title');
-  const std = Object.assign({}, CONNECTED, { lewes_protocol: false });
-  const t2 = setup({ init: baseInit({ status: std }), rpc: { status: std } });
-  check(q(t2, '.nym-kex-label').textContent === 'Standard key exchange' && !q(t2, '.nym-kex-label').classList.contains('pq'), 'legacy session: standard label, not highlighted');
-  const t3 = connectEnv({}, { status: CONNECTED });
-  t3.setStatus(CONNECTED);
-  check(q(t3, '.nym-kex-label').textContent === '', 'no field (mixnet or older bridge): nothing shown');
-  // The label follows the session, not the page load.
-  t3.setStatus(pq);
-  await t3.poll.fire(5);
-  check(q(t3, '.nym-kex-label').textContent === 'Post-quantum key exchange', 'poll picks up the key exchange');
-  t3.setStatus({ state: 'disconnected' });
-  await t3.poll.fire(5);
-  check(q(t3, '.nym-kex-label').textContent === '', 'cleared on disconnect');
+  check(!q(t, '.nym-kex-label'), 'no key exchange line under the hop chain');
 
-  // Two-hop lists send lewes true/false: only the exceptions are tagged.
   const gws = GATEWAYS.map((g) => Object.assign({}, g, { lewes: g.id !== 'A2' }));
   const t4 = setup({ rpc: { gateway_list_full: { gateways: gws } } });
   await pickGateways(t4);
-  const tags = qa(t4, '.nym-gateway-nopq-tag');
-  const tagged = tags.map((el) => el.closest('.nym-gateway-option').querySelector('.nym-gateway-option-name').textContent);
-  check(tagged.length > 0 && tagged.every((n) => n === 'alpha-two') && tags.every((el) => el.textContent === 'No PQ' && el.parentNode.classList.contains('nym-gateway-option-status') && el.title.length > 0), 'No PQ only on the gateway without Lewes, in the status column, with a title');
-  // Mixnet lists send null: never tagged.
-  const t5 = setup({ rpc: { gateway_list_full: { gateways: GATEWAYS.map((g) => Object.assign({}, g, { lewes: null })) } } });
-  await pickGateways(t5);
-  check(qa(t5, '.nym-gateway-nopq-tag').length === 0, 'null (mixnet list): no No PQ tag');
+  check(qa(t4, '.nym-gateway-nopq-tag').length === 0, 'no No PQ tag on gateways');
 
   // The tags are explained under the list.
   const footer = q(t4, '.nym-gateway-list-footer');
@@ -832,13 +845,11 @@ async function scenarioLewes() {
   const panel = btn && t4.container.ownerDocument.getElementById(btn.getAttribute('aria-controls'));
   check(!!btn && !!panel && panel.hidden, 'legend: (i) button beside the gateway count, closed by default');
   btn.click();
-  check(!panel.hidden && /No CT:/.test(panel.textContent) && /No PQ:/.test(panel.textContent) && /performance tier/.test(panel.textContent), 'legend explains the tier, No CT and No PQ');
+  check(!panel.hidden && /No CT:/.test(panel.textContent) && !/No PQ:/.test(panel.textContent) && /performance tier/.test(panel.textContent), 'legend explains the tier and No CT');
   const more = panel.querySelector('a.nym-learn-more');
   check(more && /#gateway-tags$/.test(more.getAttribute('href')), 'legend links to the Gateway tags docs section');
   const ids = qa(t4, '.nym-gateway-list-footer .nym-info-btn').map((b) => b.getAttribute('aria-controls'));
   check(new Set(ids).size === ids.length, 'one legend per picker, unique panel ids: ' + JSON.stringify(ids));
-  const css = t4.modules['nym-vpn.theme'].css;
-  check(/\.nym-gateway-nopq-tag \{[^}]*flex-shrink: 0/.test(css) && /\.nym-kex-label\.pq \{/.test(css), 'theme styles the tag and the label');
 }
 
 async function scenarioInbound() {
@@ -949,16 +960,41 @@ async function scenarioSplit() {
   const store = tm.require('nym-vpn.store');
   store.applyStatus(Object.assign({}, CONNECTED, { mode: 'wireguard', side_tunnel: { state: 'connecting', retry_attempt: 2 } }));
   check(/connecting \(retry 2\)/.test(note.textContent) && note.classList.contains('nym-note-warn'), 'mixnet note follows the poll: connecting, warned');
+  store.applyStatus(Object.assign({}, CONNECTED, { mode: 'wireguard', side_tunnel: { state: 'not_independent', violated: 'same node family' } }));
+  check(/not independent \(same node family\)/.test(note.textContent) && /Gateway Independence in Tunnel Settings/.test(note.textContent) && /no connection until then/.test(note.textContent) && note.classList.contains('nym-note-warn'), 'mixnet note: refused pair, the reason and the way out: ' + note.textContent);
   store.applyStatus(Object.assign({}, CONNECTED, { mode: 'mixnet' }));
   check(/Mixnet mode/.test(note.textContent), 'mixnet note: Mixnet mode carries everything');
   store.applyStatus({ state: 'disconnected' });
-  check(/while the VPN is disconnected/.test(note.textContent), 'mixnet note: VPN disconnected');
+  check(/while the VPN is disconnected/.test(note.textContent), 'mixnet note: VPN disconnected, kill-switch on');
+  const tmOff = setup({ init: baseInit({ status: { state: 'disconnected' }, tunnel_config: Object.assign({}, TUNNEL, { killswitch: 'off' }),
+      split_exclusions: [{ id: 'x1', type: 'client', mac: 'aa:bb:cc:dd:ee:ff', enabled: 1, via: 'mixnet' }] }) });
+  check(/kill-switch is off: mixnet routes use your normal connection/.test(byId(tmOff, 'nym-split-mixnet-note').textContent), 'mixnet note: VPN disconnected, kill-switch off');
   byId(tm, 'nym-split-domain').value = 'exchange.example.com';
   byId(tm, 'nym-split-domain-route').value = 'mixnet';
   byId(tm, 'nym-split-domain-save').click();
   await sleep(20);
   check(eq(callsTo(tm, 'split_add'), [{ type: 'domain', mac: '', domain: 'exchange.example.com', label: '', via: 'mixnet' }]) && toasts(tm).indexOf('Added mixnet route') !== -1, 'add with the mixnet route');
   check(qa(tm, '.nym-split-row').length === 2 && qa(tm, '.nym-split-row .nym-split-via')[1].value === 'mixnet', 'added row shows its route');
+
+  // How the mixnet tunnel reaches its entry: only with a mixnet route.
+  const fastRow = (t) => byId(t, 'mixnet-through-fast-row');
+  const wanOnly = [{ id: 'x1', type: 'client', mac: 'aa:bb:cc:dd:ee:ff', enabled: 1, via: 'wan' }];
+  const tw = setup({ init: baseInit({ split_exclusions: wanOnly }), rpc: { split_set_via: { success: true } } });
+  check(fastRow(tw).style.display === 'none', 'no mixnet route: no through-Fast switch');
+  q(tw, '.nym-split-row .nym-split-via').value = 'mixnet';
+  fire(tw, q(tw, '.nym-split-row .nym-split-via'), 'change');
+  await sleep(20);
+  check(fastRow(tw).style.display !== 'none' && byId(tw, 'mixnet-through-fast-toggle').checked, 'first mixnet route: the switch appears, on by default');
+  const mixRoute = [Object.assign({}, wanOnly[0], { via: 'mixnet' })];
+  const tf = setup({ init: baseInit({ split_exclusions: mixRoute, tunnel_config: Object.assign({}, TUNNEL, { mixnet_through_fast: 'off' }) }), rpc: { tunnel_set: { success: true } } });
+  check(!byId(tf, 'mixnet-through-fast-toggle').checked, 'the switch shows the saved value');
+  setToggle(tf, 'mixnet-through-fast-toggle', true);
+  await sleep(20);
+  check(eq(callsTo(tf, 'tunnel_set'), [{ mixnet_through_fast: 'on' }]) && toasts(tf).some((m) => /through the fast tunnel/.test(m)), 'saved alone, with a toast');
+  const te = setup({ init: baseInit({ split_exclusions: mixRoute }), rpc: { tunnel_set: { success: false, error: 'boom' } } });
+  setToggle(te, 'mixnet-through-fast-toggle', false);
+  await sleep(20);
+  check(byId(te, 'mixnet-through-fast-toggle').checked && toasts(te).some((m) => /boom/.test(m)), 'failed save: switch goes back, error toasted');
 }
 
 async function scenarioDns() {

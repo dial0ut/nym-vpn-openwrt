@@ -189,6 +189,10 @@ pub enum SideTunnelState {
     /// Selecting gateways, registering, or waiting to retry.
     Connecting { retry_attempt: u32 },
 
+    /// Refusing to connect: every gateway pair the settings allow breaks the
+    /// gateway independence criteria named in `violated`.
+    NotIndependent { violated: String },
+
     /// Carrying the marked traffic.
     Up(SideTunnelConnectionData),
 }
@@ -223,6 +227,11 @@ impl fmt::Display for SideTunnelState {
             SideTunnelState::Connecting { retry_attempt } => {
                 write!(f, "connecting, attempt {retry_attempt}")
             }
+            SideTunnelState::NotIndependent { violated } => write!(
+                f,
+                "refused, its entry and exit are not independent ({violated}); change the \
+                 mixnet gateways or turn gateway independence off"
+            ),
             SideTunnelState::Up(data) => write!(
                 f,
                 "up via {} [{}] → {} [{}]",

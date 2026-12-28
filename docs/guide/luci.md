@@ -122,8 +122,10 @@ first, then add the exemption here using the **WAN-side** port.
 On by default. Entry and exit must be run by different operators (*node families* in the NymVPN
 apps), sit in different networks (ASNs) and in different subnets. One operator seeing both ends of
 the tunnel could link your traffic going in and coming out, which is what the two hops are there
-to prevent; with this on, such a pair is refused. Turn it off to allow any combination. Takes
-effect on your next connect.
+to prevent; with this on, such a pair is refused. Turn it off to allow any combination. It covers
+both pairs, the Fast gateways and the Mixnet gateways, and so also the mixnet tunnel that
+[mixnet routes](dual-tunnel.md) use beside Fast mode. Takes effect on your next connect; changing
+it while connected reconnects at once.
 
 #### Server Family Reminders
 
@@ -178,15 +180,23 @@ device's DNS still goes through the tunnel.
 
 Each row's route is **Bypass VPN** (straight to the WAN) or **Mixnet** (through the mixnet while
 fast mode carries everything else). The add forms take a route too. While an entry routes via the
-mixnet, a line above the list shows whether the mixnet tunnel is up; mixnet routes have no
-connection while it is not. Their gateways are the Mixnet gateways, set from the connection
+mixnet, a line above the list shows whether the mixnet tunnel is up, and why not when it refuses
+its gateways; mixnet routes have no connection while it is not. Their gateways are the Mixnet gateways, set from the connection
 panel; see [Fast and Mixnet](#fast-and-mixnet) and [Dual Tunnel](dual-tunnel.md).
+
+#### Reach the Mixnet Through Fast Mode
+
+On by default, and shown only while the list has a mixnet route. The mixnet tunnel then connects
+through the fast tunnel, so its entry gateway does not see your IP address. Off, it connects straight
+from the WAN, as Mixnet mode does. Mixnet routes only ever leave through the mixnet either way.
+Changing it reconnects only the mixnet tunnel. See
+[Dual Tunnel](dual-tunnel.md#reaching-the-mixnet-from-the-wan) for what each choice gives up.
 
 ### Legacy Split Tunneling (PBR)
 
 Listed under *Policy-based routing*. Hands routing to `luci-app-pbr`: only the traffic PBR selects
-goes through the VPN, everything else uses your ordinary connection in the clear. It cannot be
-combined with the kill-switch or the exclusion list, so switching it on greys out the kill-switch
+goes through the VPN, everything else uses your ordinary connection in the clear. Mixnet routes are
+the exception: they stay on the mixnet. It cannot be combined with the kill-switch or the exclusion list, so switching it on greys out the kill-switch
 in Tunnel Settings and replaces the exclusion list with a note saying PBR owns the routing. Switch
 it off to get both back (the kill-switch stays off until you turn it on again). Takes effect on
 your next connect.

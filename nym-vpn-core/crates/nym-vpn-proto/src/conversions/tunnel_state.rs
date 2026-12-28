@@ -354,6 +354,9 @@ impl TryFrom<proto::SideTunnelState> for SideTunnelState {
             proto::side_tunnel_state::State::Connecting(proto::side_tunnel_state::Connecting {
                 retry_attempt,
             }) => Self::Connecting { retry_attempt },
+            proto::side_tunnel_state::State::NotIndependent(
+                proto::side_tunnel_state::NotIndependent { violated },
+            ) => Self::NotIndependent { violated },
             proto::side_tunnel_state::State::Up(up) => {
                 let connected_at = up.connected_at.ok_or(ConversionError::NoValueSet(
                     "SideTunnelState::Up.connected_at",
@@ -389,6 +392,11 @@ impl From<SideTunnelState> for proto::SideTunnelState {
                 proto::side_tunnel_state::State::Connecting(proto::side_tunnel_state::Connecting {
                     retry_attempt,
                 })
+            }
+            SideTunnelState::NotIndependent { violated } => {
+                proto::side_tunnel_state::State::NotIndependent(
+                    proto::side_tunnel_state::NotIndependent { violated },
+                )
             }
             SideTunnelState::Up(data) => {
                 proto::side_tunnel_state::State::Up(proto::side_tunnel_state::Up {
@@ -734,6 +742,19 @@ mod tests {
             };
             let wire = proto::WireguardConnectionData::from(data.clone());
             assert_eq!(WireguardConnectionData::try_from(wire).unwrap(), data);
+        }
+    }
+
+    #[test]
+    fn a_refused_side_tunnel_keeps_its_reason() {
+        for state in [
+            SideTunnelState::Connecting { retry_attempt: 3 },
+            SideTunnelState::NotIndependent {
+                violated: "same node family".to_owned(),
+            },
+        ] {
+            let wire = proto::SideTunnelState::from(state.clone());
+            assert_eq!(SideTunnelState::try_from(wire).unwrap(), state);
         }
     }
 }

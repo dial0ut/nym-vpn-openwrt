@@ -52,7 +52,7 @@ var routeSelect = function(attrs, via) {
 };
 
 // What the mixnet routes have right now, from the live status.
-var mixnetRouteNote = function(status, killswitchOn) {
+var mixnetRouteNote = function(status, killswitchOn, refusal) {
     var st = status || {};
     var side = st.side_tunnel;
     if (!st.connected)
@@ -65,6 +65,8 @@ var mixnetRouteNote = function(status, killswitchOn) {
         var exit = side.exit && (side.exit.name || side.exit.country);
         return { warn: false, text: 'Mixnet tunnel up' + (exit ? ', exiting via ' + exit : '') + '.' };
     }
+    if (refusal)
+        return { warn: true, text: refusal + ' Mixnet routes have no connection until then.' };
     if (side && side.state === 'connecting') {
         var retry = side.retry_attempt ? ' (retry ' + side.retry_attempt + ')' : '';
         return { warn: true, text: 'Mixnet tunnel connecting' + retry + '. Mixnet routes have no connection until it is up.' };
@@ -96,12 +98,36 @@ return baseclass.extend({
         var updateMixnetNote = function() {
             var routed = state.some(function(ex) { return isOn(ex) && viaOf(ex) === 'mixnet'; });
             mixnetNote.style.display = routed ? 'block' : 'none';
+            throughFastRow.style.display = routed ? '' : 'none';
             if (!routed) return;
-            var note = mixnetRouteNote(store.status, store.tunnelSwitches.killswitch && !store.tunnelSwitches.legacy_split_tunnel);
+            var note = mixnetRouteNote(store.status, store.tunnelSwitches.killswitch && !store.tunnelSwitches.legacy_split_tunnel,
+                api.sideTunnelRefusal(store.status));
             mixnetNote.className = 'nym-note' + (note.warn ? ' nym-note-warn' : '');
             mixnetNote.textContent = note.text;
         };
         store.on('status', updateMixnetNote);
+
+        // Shown with the note: without a mixnet route there is no such tunnel.
+        // '' (daemon unreachable) and an older bridge's silence read as on,
+        // the daemon's default.
+        var throughFastRow = toggle.row({
+            rowId: 'mixnet-through-fast-row',
+            id: 'mixnet-through-fast-toggle',
+            title: 'Reach the Mixnet Through Fast Mode',
+            desc: 'Hides your IP address from the mixnet entry gateway.',
+            more: 'On, the mixnet tunnel connects through the fast tunnel: its entry gateway sees the fast exit\'s address instead of yours, and your ISP sees only the fast tunnel. Off, it connects straight from the WAN, as Mixnet mode does: the entry gateway sees your address, your ISP can tell that you use the mixnet, and the traffic no longer counts against the fast tunnel. Either way mixnet routes only ever leave through the mixnet. Changing it reconnects only the mixnet tunnel.',
+            docs: 'reach-the-mixnet-through-fast-mode',
+            checked: store.data.tunnel_config.mixnet_through_fast !== 'off',
+            onChange: toggle.saver({
+                save: function(enabled) { return api.mixnetThroughFastSet(enabled); },
+                onSuccess: function(enabled) {
+                    toast.show(enabled
+                        ? 'The mixnet tunnel now connects through the fast tunnel'
+                        : 'The mixnet tunnel now connects straight from the WAN', 'success');
+                },
+                disableWhileSaving: true
+            })
+        });
 
         var renderRow = function(ex) {
             var on = isOn(ex);
@@ -298,6 +324,7 @@ return baseclass.extend({
                 body: [
                     mixnetNote,
                     listEl,
+                    throughFastRow,
                     E('div', { 'class': 'nym-exemption-add' }, [
                         E('div', { 'class': 'nym-form-label' }, 'Add a Device'),
                         E('div', { 'class': 'nym-exemption-addrow' }, [clientSel, clientRoute, clientLabel, clientSave]),
@@ -317,12 +344,18 @@ return baseclass.extend({
         var splitMount = this.renderExclusions(store, api);
         splitMount.style.display = legacyOn ? 'none' : 'block';
 
-        // Stands in for the exclusion list while PBR owns the routing.
+        // Stands in for the exclusion list while PBR owns the routing. Mixnet
+        // routes stay what they are: PBR does not know about them.
+        var legacyText = function() {
+            var routed = store.data.split_exclusions.some(function(ex) { return isOn(ex) && viaOf(ex) === 'mixnet'; });
+            return 'Routing is handled by luci-app-pbr. The exclusion list and the kill-switch are off until this is switched back.' +
+                (routed ? ' Devices and domains routed via the mixnet still use it.' : '');
+        };
         var legacyNote = E('div', {
             'class': 'nym-note nym-note-warn',
             'id': 'legacy-split-note',
             'style': 'display: ' + (legacyOn ? 'block' : 'none')
-        }, 'Routing is handled by luci-app-pbr. The exclusion list and the kill-switch are off until this is switched back.');
+        }, legacyText());
 
         var legacyRow = toggle.row({
             id: 'legacy-split-toggle',
@@ -335,6 +368,7 @@ return baseclass.extend({
             onChange: function(ev) {
                 var on = ev.target.checked;
                 splitMount.style.display = on ? 'none' : 'block';
+                legacyNote.textContent = legacyText();
                 legacyNote.style.display = on ? 'block' : 'none';
                 tunnelFlow.setSwitch(store, api, 'legacy_split_tunnel', on);
             }

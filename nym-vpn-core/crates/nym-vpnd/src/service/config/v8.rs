@@ -45,6 +45,9 @@ pub struct VpnServiceConfig {
     /// Added after V8 shipped; a file without the key loads with it off.
     #[serde(default)]
     pub dual_tunnel: bool,
+    /// Added after V8 shipped; a file without the key loads with it on.
+    #[serde(default = "default_true")]
+    pub mixnet_through_fast: bool,
     /// Added after V8 shipped. A file without either key holds one pair for
     /// both tunnel types; see [`split_shared_pair`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -206,6 +209,7 @@ impl TryFrom<VpnServiceConfig> for nym_vpn_lib_types::VpnServiceConfig {
             gateway_independence: value.gateway_independence.into(),
             always_on: value.always_on,
             dual_tunnel: value.dual_tunnel,
+            mixnet_through_fast: value.mixnet_through_fast,
         };
 
         Ok(config)

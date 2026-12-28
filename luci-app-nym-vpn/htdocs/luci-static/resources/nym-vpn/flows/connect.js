@@ -250,7 +250,6 @@ return baseclass.extend({
                 } else {
                     toast.show('Cancel failed: ' + (result.error || 'Unknown'), 'error');
                 }
-                store.markState('disconnected');
                 store.refreshStatus();
             }).catch(function(err) {
                 store.setBusy(false);
@@ -282,9 +281,9 @@ return baseclass.extend({
                     pollCount++;
                     api.status().then(function(st) {
                         if (st && st.state === 'disconnected') {
-                            store.setBusy(false);
-                            store.markState('disconnected');
-                            store.refreshStatus();
+                            // Read as a transition: a page opened while
+                            // connected fills its pickers on it.
+                            settle();
                         } else if (pollCount < MAX_POLLS) {
                             setTimeout(pollDisconnect, nextDelay(pollCount));
                         } else {
