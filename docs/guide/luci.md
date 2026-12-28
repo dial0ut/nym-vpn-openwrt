@@ -185,8 +185,8 @@ panel; see [Fast and Mixnet](#fast-and-mixnet) and [Dual Tunnel](dual-tunnel.md)
 ### Legacy Split Tunneling (PBR)
 
 Listed under *Policy-based routing*. Hands routing to `luci-app-pbr`: only the traffic PBR selects
-goes through the VPN, everything else uses your ordinary connection in the clear. It cannot be
-combined with the kill-switch or the exclusion list, so switching it on greys out the kill-switch
+goes through the VPN, everything else uses your ordinary connection in the clear. Mixnet routes are
+the exception: they stay on the mixnet. It cannot be combined with the kill-switch or the exclusion list, so switching it on greys out the kill-switch
 in Tunnel Settings and replaces the exclusion list with a note saying PBR owns the routing. Switch
 it off to get both back (the kill-switch stays off until you turn it on again). Takes effect on
 your next connect.

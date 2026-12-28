@@ -39,6 +39,8 @@ its exit), connecting, or the VPN is disconnected.
   Mixnet mode uses: in LuCI the **Mixnet gateways** line under the Connect button, or
   `nym-vpnc gateway set --tunnel mixnet …`. **Automatic** (the default) picks a mixnet entry and
   exit that are never one of the fast tunnel's two gateways, with your gateway independence
+  This holds with [legacy split tunneling](split-tunneling.md#legacy-split-tunneling-inclusive-pbr)
+  too, where the rest of your traffic uses the WAN.
   criteria applied. A gateway pinned for both tunnels cannot work: the mixnet tunnel then fails
   and says so in the log. Changing the pair reconnects only the mixnet tunnel. After a failure the
   mixnet tunnel retries with backoff, avoiding the failed entry gateway for 20 minutes.
@@ -93,5 +95,5 @@ and `nym_mixnet6` sets through a `dhcp.nym_mixnet_ipset` section.
 
 `nym2` belongs to the `nym` firewall zone (`nym+`), which masquerades and forwards into it. With
 the kill-switch on, the connected policy admits it like the fast tunnel's devices while it is up.
-The mixnet tunnel's gateway connection carries no fwmark, so it follows the default route into the
-fast tunnel and needs no firewall opening of its own.
+The mixnet tunnel's gateway connection is bound to the fast tunnel's exit device (`nym1`), so it
+goes there whatever the routing tables say and needs no firewall opening of its own.

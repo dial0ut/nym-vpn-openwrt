@@ -152,6 +152,10 @@ async function scenarioStructure() {
   check(byId(t2, 'killswitch-toggle').disabled && byId(t2, 'killswitch-row').style.opacity === '0.5', 'legacy split on: kill-switch disabled and dimmed');
   check(q(t2, '.nym-inbound-section').style.display === 'none' && q(t2, '.nym-split-section').style.display === 'none', 'legacy split on: inbound and split sections hidden');
   check(byId(t2, 'legacy-split-note').style.display === 'block' && /luci-app-pbr/.test(byId(t2, 'legacy-split-note').textContent), 'legacy split on: PBR note stands in for the exclusions');
+  check(!/mixnet/.test(byId(t2, 'legacy-split-note').textContent), 'legacy split on, no mixnet route: nothing about them');
+  const t2m = setup({ init: baseInit({ tunnel_config: { two_hop: 'on', legacy_split_tunnel: 'on', killswitch: 'off' },
+      split_exclusions: [{ id: 'x1', type: 'client', mac: 'aa:bb:cc:dd:ee:ff', enabled: 1, via: 'mixnet' }] }) });
+  check(/routed via the mixnet still use it/.test(byId(t2m, 'legacy-split-note').textContent), 'legacy split on: the hidden mixnet routes still apply, and the note says so');
 }
 
 // The cards carry one short clause per row; the full explanation sits behind

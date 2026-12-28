@@ -155,6 +155,10 @@ impl ConnectedState {
             shared_state.nym_config.clone(),
             shared_state.tunnel_settings.clone(),
             &self.selected_gateways,
+            self.tunnel_interface
+                .exit_tunnel_metadata()
+                .interface
+                .clone(),
             shared_state.user_agent.clone(),
             shared_state.route_handler.clone(),
             shared_state.gateway_cache_handle.clone(),

@@ -317,12 +317,18 @@ return baseclass.extend({
         var splitMount = this.renderExclusions(store, api);
         splitMount.style.display = legacyOn ? 'none' : 'block';
 
-        // Stands in for the exclusion list while PBR owns the routing.
+        // Stands in for the exclusion list while PBR owns the routing. Mixnet
+        // routes stay what they are: PBR does not know about them.
+        var legacyText = function() {
+            var routed = store.data.split_exclusions.some(function(ex) { return isOn(ex) && viaOf(ex) === 'mixnet'; });
+            return 'Routing is handled by luci-app-pbr. The exclusion list and the kill-switch are off until this is switched back.' +
+                (routed ? ' Devices and domains routed via the mixnet still use it.' : '');
+        };
         var legacyNote = E('div', {
             'class': 'nym-note nym-note-warn',
             'id': 'legacy-split-note',
             'style': 'display: ' + (legacyOn ? 'block' : 'none')
-        }, 'Routing is handled by luci-app-pbr. The exclusion list and the kill-switch are off until this is switched back.');
+        }, legacyText());
 
         var legacyRow = toggle.row({
             id: 'legacy-split-toggle',
@@ -338,6 +344,7 @@ return baseclass.extend({
                 legacyNote.style.display = on ? 'block' : 'none';
                 tunnelFlow.setSwitch(store, api, 'legacy_split_tunnel', on);
             }
+                legacyNote.textContent = legacyText();
         });
 
         return card.create({
