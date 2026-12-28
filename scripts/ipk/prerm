@@ -122,6 +122,8 @@ if [ "$PKG_UPGRADE" != "1" ]; then
     for ip_cmd in "ip" "ip -6"; do
         while $ip_cmd rule del fwmark 0x14d lookup 333 2>/dev/null; do :; done
         while $ip_cmd rule del fwmark 0x14e lookup main 2>/dev/null; do :; done
+        while $ip_cmd rule del fwmark 0x14f lookup 335 2>/dev/null; do :; done
+        while $ip_cmd rule del fwmark 0x14f unreachable 2>/dev/null; do :; done
     done
 fi
 
