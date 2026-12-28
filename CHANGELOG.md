@@ -41,6 +41,9 @@ the GitHub release notes.
 
 - The Two-Hop switch left LuCI's Tunnel Settings; the Fast | Mixnet switch
   on the connection panel replaces it.
+- LuCI's split-tunnel rules moved out of the router's own firewall table into
+  one of their own, `inet nym_split`. Changing the list no longer reloads the
+  firewall.
 - The Nym network libraries moved from the `2026.11-xynomizithra` release to
   `2026.22-istanbul`, the release upstream NymVPN builds on.
 - Fast mode needs much less CPU for the same traffic: on an x86 test router
@@ -88,6 +91,9 @@ the GitHub release notes.
   score in place of its mixnet score.
 - A failed "downloaded" confirmation to the VPN API no longer fails a
   ticketbook import that already succeeded.
+- Removing one bypass domain from the split-tunnel list, or a
+  `firewall restart`, sent the remaining domains through the VPN until each
+  device looked them up again. They keep their route now.
 - LuCI said mixnet routes have no connection while the VPN is disconnected;
   with the kill-switch off they use the normal connection, and the note now
   says so.

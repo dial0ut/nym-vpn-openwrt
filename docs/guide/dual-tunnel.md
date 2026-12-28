@@ -32,9 +32,15 @@ its exit), connecting, refused (see *Gateways* below), or the VPN is disconnecte
   `127.0.0.1`, a Pi-hole) cannot be reached through the mixnet, so mixnet devices skip it.
   For a mixnet **domain** the lookup still goes through the router's dnsmasq and the fast tunnel;
   only the connections to it use the mixnet.
+- **A mixnet domain starts with its next lookup.** The router learns a domain's addresses when a
+  device looks the name up. A device that already knew the address when you added the domain, or
+  when the router restarted, keeps using the fast tunnel for it until it looks the name up again.
+  For a device whose traffic must never take the fast tunnel, route the device, not the domain.
 - **Your address stays hidden from the mixnet entry.** The mixnet tunnel reaches its entry gateway
   through the fast tunnel, so the entry sees the fast tunnel's exit address, not yours. As a
   consequence its traffic, cover traffic included, also counts against the fast tunnel's bandwidth.
+  This holds with [legacy split tunneling](split-tunneling.md#legacy-split-tunneling-inclusive-pbr)
+  too, where the rest of your traffic uses the WAN.
 - **Gateways are yours to choose.** The mixnet routes use the Mixnet gateways, the same pair
   Mixnet mode uses: in LuCI the **Mixnet gateways** line under the Connect button, or
   `nym-vpnc gateway set --tunnel mixnet …`. **Automatic** (the default) picks a mixnet entry and
@@ -92,10 +98,9 @@ tunnel is up; in Mixnet mode it points at the main tunnel instead. When it is em
 packets meet the `unreachable` rule. Both rules exist for IPv4 and IPv6 whenever the VPN is
 connected, which is what makes the no-fallback guarantee independent of the kill-switch.
 
-LuCI's managed drop-in, `/etc/nftables.d/30-nym-split.nft`, marks mixnet routes with `0x14f` after
-the `0x14e` carve-outs (the last mark set wins), and adds a `nym_mixnet_dns` NAT chain that rewrites
-mixnet devices' DNS to the router into the public resolver. Mixnet domains fill the `nym_mixnet4`
-and `nym_mixnet6` sets through a `dhcp.nym_mixnet_ipset` section.
+LuCI's managed table, [`inet nym_split`](split-tunneling.md#the-managed-table), marks mixnet routes
+with `0x14f` after the `0x14e` carve-outs (the last mark set wins), and its `nym_mixnet_dns` chain
+rewrites mixnet devices' DNS to the router into the public resolver.
 
 `nym2` belongs to the `nym` firewall zone (`nym+`), which masquerades and forwards into it. With
 the kill-switch on, the connected policy admits it like the fast tunnel's devices while it is up.

@@ -48,9 +48,9 @@ the device or domain through the mixnet instead, while fast mode carries everyth
 **Leave the kill-switch on.** Excluded traffic uses the WAN, everything else stays protected —
 including during reconnects, when the tunnel is briefly down. See [How it works](#how-it-works).
 
-Under the hood this writes the same `0x14e` mark rules described below into a managed drop-in
-(`/etc/nftables.d/30-nym-split.nft`) plus dnsmasq `nftset` lines, then reloads. The rest of this
-page documents that mechanism for manual setups and `pbr` users.
+Under the hood this writes the same `0x14e` mark rules described below into
+[a table of its own](#the-managed-table) plus dnsmasq `nftset` lines. The rest of this page
+documents that mechanism for manual setups and `pbr` users.
 
 ### An excluded device's DNS still goes through the tunnel
 
@@ -114,6 +114,17 @@ unconditionally while still rejecting all other non-tunnel egress. Routing and f
 marked means bypass, unmarked means tunnel-or-blocked. This is safe because `0x14e` is
 router-internal netfilter metadata; a LAN client cannot set it on its own packets, so only the
 router's own rules ever carry it.
+
+### The managed table
+
+LuCI's list lives in `/etc/config/nym-vpn`. The bridge renders it as an nftables table of its own,
+`inet nym_split`, in `/usr/share/nftables.d/ruleset-post/30-nym-split.nft`, which fw4 loads after
+its own table. Do not edit it: every change to the list writes it again.
+
+Each domain has a pair of address sets there, `nym_dom_<hash>_4` and `_6`, and a
+`dhcp.nym_dom_<hash>` section that tells dnsmasq to fill them. Removing one domain leaves the
+others' addresses alone, and because the table is not part of `inet fw4`, `firewall restart` does
+too.
 
 ## Works with the kill-switch on
 
@@ -247,19 +258,16 @@ tcpdump -i any -n "host 192.168.1.100 and not host <tunnel-gw>"
 
 If marked traffic still goes through the tunnel, the mark is probably not being set in
 `prerouting` — forwarded packets are routed *after* that hook, so anywhere later is too late.
-Both drop-ins are included into `inet fw4`, so dump whichever you are using:
+Dump whichever you are using:
 
 ```bash
-nft list chain inet fw4 nym_split        # the managed LuCI panel
+nft list table inet nym_split            # the managed LuCI panel
 nft list chain inet fw4 nymvpn_split     # the manual drop-in above
 ```
 
 For domain exclusions, also check dnsmasq is actually populating the sets — they start empty and
-fill in as names resolve:
-
-```bash
-nft list set inet fw4 nym_bypass4
-```
+fill in as names resolve. The same `nft list table inet nym_split` shows them; which set belongs to
+which domain is in `/usr/share/nftables.d/ruleset-post/30-nym-split.nft`.
 
 An empty set after visiting the domain means dnsmasq never saw the query (client using its own
 DoH, or another resolver in front on port 53).

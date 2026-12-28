@@ -134,9 +134,11 @@ On a real removal (`opkg remove`, `apk del`, and the remove half of
    rather than priority avoids touching unrelated rules.
 4. **UCI and split tunnel** — delete the `firewall.nym_vpn` include and the `nym_zone` /
    `nym_lan_fwd` sections (the tunnel zone and its `lan -> nym` forwarding), commit, remove the
-   split-tunnel drop-in `/etc/nftables.d/30-nym-split.nft`, reload the firewall
+   split-tunnel table (`inet nym_split`, `/usr/share/nftables.d/ruleset-post/30-nym-split.nft` and
+   the drop-in versions up to 1.36 kept in `/etc/nftables.d`), reload the firewall. The list itself
+   stays in `/etc/config/nym-vpn`
 5. **DNS** — revert `dhcp.@dnsmasq[0].resolvfile` to stock, delete the split-tunnel domain sets
-   (`dhcp.nym_split_ipset`), remove the managed resolv file and the adblock drop-in
+   (`dhcp.nym_dom_*`), remove the managed resolv file and the adblock drop-in
    (`/tmp/dnsmasq.d/nym-adblock.conf`), and restart dnsmasq *only* if one of those was live.
    On upgrade none of this happens: the new daemon reconverges without a restart and reuses the
    adblock list without a download, and restarting dnsmasq here would be a LAN-wide DNS outage
