@@ -119,7 +119,8 @@ router's own rules ever carry it.
 
 LuCI's list lives in `/etc/config/nym-vpn`. The bridge renders it as an nftables table of its own,
 `inet nym_split`, in `/usr/share/nftables.d/ruleset-post/30-nym-split.nft`, which fw4 loads after
-its own table. Do not edit it: every change to the list writes it again.
+its own table. Do not edit it: every change to the list writes it again, and so does every start of
+`nym-vpnd`, which is how a list restored from a backup or kept across a reinstall takes effect.
 
 Each domain has a pair of address sets there, `nym_dom_<hash>_4` and `_6`, and a
 `dhcp.nym_dom_<hash>` section that tells dnsmasq to fill them. Removing one domain leaves the

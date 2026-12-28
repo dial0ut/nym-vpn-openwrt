@@ -137,7 +137,7 @@ if [ "$PKG_UPGRADE" != "1" ]; then
     uci commit firewall 2>/dev/null
     # The split-tunnel table the rpcd bridge writes (up to 1.36 a drop-in
     # inside fw4's own); fw4 loads both files, so they go before the reload.
-    # The list stays in /etc/config/nym-vpn.
+    # The list stays in /etc/config/nym-vpn; the next start renders it again.
     rm -f /usr/share/nftables.d/ruleset-post/30-nym-split.nft \
         /etc/nftables.d/30-nym-split.nft 2>/dev/null
     nft delete table inet nym_split 2>/dev/null

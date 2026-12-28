@@ -48,6 +48,14 @@ pub enum Command {
 
     /// Handle one ubus call: JSON args on stdin, JSON reply on stdout
     Call { method: String },
+
+    /// Re-apply the split-tunnel list; the init script runs this around the
+    /// daemon's start
+    Sync {
+        /// Before the daemon runs: only the firewall and dnsmasq parts
+        #[arg(long)]
+        offline: bool,
+    },
 }
 
 impl Args {
@@ -65,6 +73,8 @@ impl Args {
                 let reply = dispatch_bounded(&method, &args).await;
                 println!("{}", serde_json::to_string(&reply)?);
             }
+            Command::Sync { offline: true } => split_sync_offline(),
+            Command::Sync { offline: false } => split_sync_daemon().await,
         }
         Ok(())
     }
@@ -2189,6 +2199,24 @@ impl MixnetDns {
         }
         dns
     }
+
+    /// What a rendered table redirects to, for a render without the daemon
+    /// to ask.
+    fn from_rendered(nft: &str) -> Self {
+        let target = |verdict: &str| {
+            let (_, rest) = nft.split_once(verdict)?;
+            rest.split_whitespace().next()
+        };
+        let default = Self::default();
+        Self {
+            v4: target("dnat ip to ")
+                .and_then(|ip| ip.parse().ok())
+                .unwrap_or(default.v4),
+            v6: target("dnat ip6 to ")
+                .and_then(|ip| ip.parse().ok())
+                .unwrap_or(default.v6),
+        }
+    }
 }
 
 fn is_public_ip(ip: &std::net::IpAddr) -> bool {
@@ -2565,7 +2593,7 @@ fn split_targets(exclusions: &[Value]) -> SplitTargets {
 
 /// Temp file + rename, so a firewall reload never includes a half-written
 /// file. The temp name is per process and outside fw4's `*.nft` include glob.
-/// A file that already says so is left alone.
+/// A file that already says so is left alone: this runs on every start.
 fn write_split_nft(content: &str) -> std::io::Result<()> {
     use std::io::Write;
     if std::fs::read_to_string(SPLIT_NFT).is_ok_and(|current| current == content) {
@@ -2653,6 +2681,46 @@ fn split_reapply(mixnet_dns: MixnetDns) -> Value {
     match regen_split(mixnet_dns) {
         Ok(()) => json!({ "success": true }),
         Err(err) => split_not_applied(&err),
+    }
+}
+
+/// Before the daemon starts: the table and the dhcp sections can be missing
+/// or stale (a reinstall, a restored backup, an update that renders them
+/// differently), and a mixnet route without its rule takes the fast tunnel.
+fn split_sync_offline() {
+    let _lock = split_lock();
+    let rendered = std::fs::read_to_string(SPLIT_NFT)
+        .or_else(|_| std::fs::read_to_string(SPLIT_NFT_FW4))
+        .unwrap_or_default();
+    if let Err(err) = regen_split(MixnetDns::from_rendered(&rendered)) {
+        log_warn(&format!("split exclusions: {err}"));
+    }
+}
+
+/// How long the daemon may take to answer after its start.
+const SYNC_WAIT: Duration = Duration::from_secs(30);
+
+/// Once the daemon answers: the parts that hang on its settings, the DNS
+/// redirect of the mixnet devices and the dual tunnel. Without a mixnet route
+/// there are none, and the dual tunnel may be on for hand-made rules.
+async fn split_sync_daemon() {
+    if split_targets(&split_exclusions()).mixnet.is_empty() {
+        return;
+    }
+    let started = std::time::Instant::now();
+    loop {
+        if let Ok(mut client) = RpcClient::new().await
+            && client.get_config().await.is_ok()
+        {
+            // Logs its own failure.
+            split_edit(split_reapply).await;
+            return;
+        }
+        if started.elapsed() >= SYNC_WAIT {
+            log_warn("split exclusions: nym-vpnd does not answer; its settings were not checked");
+            return;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
     }
 }
 
@@ -3816,6 +3884,25 @@ mod tests {
         // Mixnet domains alone resolve through dnsmasq: no redirect.
         let domains = targets(SplitRoutes::default(), routes(&[], &["example.com"]));
         assert!(!render(&domains).contains("dnat"));
+    }
+
+    #[test]
+    fn a_render_without_the_daemon_keeps_the_dns_redirect() {
+        let custom = MixnetDns {
+            v4: "1.1.1.1".parse().unwrap(),
+            v6: "2606:4700::1111".parse().unwrap(),
+        };
+        let devices = targets(SplitRoutes::default(), routes(&["aa:bb:cc:dd:ee:02"], &[]));
+        let rendered = render_split_nft(&devices, custom).unwrap();
+        assert_eq!(MixnetDns::from_rendered(&rendered), custom);
+
+        // Nothing rendered yet, or no redirect in it.
+        assert_eq!(MixnetDns::from_rendered(""), MixnetDns::default());
+        let domains = targets(SplitRoutes::default(), routes(&[], &["example.com"]));
+        assert_eq!(
+            MixnetDns::from_rendered(&render(&domains)),
+            MixnetDns::default()
+        );
     }
 
     #[test]

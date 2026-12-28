@@ -136,7 +136,8 @@ On a real removal (`opkg remove`, `apk del`, and the remove half of
    `nym_lan_fwd` sections (the tunnel zone and its `lan -> nym` forwarding), commit, remove the
    split-tunnel table (`inet nym_split`, `/usr/share/nftables.d/ruleset-post/30-nym-split.nft` and
    the drop-in versions up to 1.36 kept in `/etc/nftables.d`), reload the firewall. The list itself
-   stays in `/etc/config/nym-vpn`
+   stays in `/etc/config/nym-vpn`; the init script renders it again on the next start
+   (`nym-vpnc rpcd sync`), before the daemon runs
 5. **DNS** — revert `dhcp.@dnsmasq[0].resolvfile` to stock, delete the split-tunnel domain sets
    (`dhcp.nym_dom_*`), remove the managed resolv file and the adblock drop-in
    (`/tmp/dnsmasq.d/nym-adblock.conf`), and restart dnsmasq *only* if one of those was live.
