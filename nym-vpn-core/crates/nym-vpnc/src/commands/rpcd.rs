@@ -2654,12 +2654,12 @@ fn split_lock() -> Option<std::fs::File> {
 /// Runs a split edit under the lock, then switches the daemon's dual tunnel
 /// to match the list: on while an enabled entry is routed via the mixnet.
 async fn split_edit(edit: impl FnOnce(MixnetDns) -> Value) -> Value {
+    let _lock = split_lock();
     let mut client = RpcClient::new().await.ok();
     let config = match client.as_mut() {
         Some(client) => client.get_config().await.ok(),
         None => None,
     };
-    let _lock = split_lock();
     let mut reply = edit(MixnetDns::from_config(config.as_ref()));
     if reply["success"] != json!(true) && reply["saved"] != json!(true) {
         return reply;
