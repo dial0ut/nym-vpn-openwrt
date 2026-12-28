@@ -17,14 +17,14 @@ the GitHub release notes.
   **Mixnet** instead of bypassing the VPN. While such an entry exists and the
   VPN is connected in Fast mode, the router runs a mixnet tunnel beside the
   fast one for those devices and domains; everything else stays on fast mode,
-  which never drops when the mixnet tunnel starts, stops or fails. Mixnet
-  routes never fall back to the fast tunnel or the WAN, kill-switch on or
-  off, and a mixnet device's DNS goes through the mixnet too. Gateways are
-  picked automatically. With Gateway Independence on, the mixnet tunnel
-  refuses an entry and exit of the same operator, network or subnet, as
-  Mixnet mode does, and LuCI and `nym-vpnc status` say why. `nym-vpnc tunnel
-  set --dual-tunnel on` runs the mixnet tunnel for traffic marked `0x14f` by
-  hand. See the Dual Tunnel guide.
+  which never drops when the mixnet tunnel starts, stops or fails. While
+  connected, mixnet routes never fall back to the fast tunnel or the WAN,
+  kill-switch on or off, and a mixnet device's DNS goes through the mixnet
+  too. With Gateway Independence on, the mixnet tunnel refuses an entry and
+  exit of the same operator, network or subnet, as Mixnet mode does, and LuCI
+  and `nym-vpnc status` say why. `nym-vpnc tunnel set --dual-tunnel on` runs
+  the mixnet tunnel for traffic marked `0x14f` by hand. See the Dual Tunnel
+  guide.
 - The dual tunnel's mixnet side connects through the fast tunnel, so that its
   entry gateway does not see your address. **Reach the Mixnet Through Fast
   Mode**, in LuCI beside the mixnet routes, or `nym-vpnc tunnel set
