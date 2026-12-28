@@ -149,7 +149,7 @@ impl ConnectedState {
         }
     }
 
-    fn start_side_tunnel(&mut self, shared_state: &SharedState) {
+    fn start_side_tunnel(&mut self, shared_state: &mut SharedState) {
         tracing::info!("Starting the mixnet side tunnel");
         let (handle, event_rx) = SideTunnel::start(
             shared_state.nym_config.clone(),
@@ -164,6 +164,7 @@ impl ConnectedState {
             shared_state.gateway_cache_handle.clone(),
             shared_state.topology_service.clone(),
             shared_state.wg_keys_db.clone(),
+            shared_state.stopping_side_tunnel.take(),
         );
         self.side_tunnel = Some(RunningSideTunnel { handle, event_rx });
         self.connection_data.side_tunnel = Some(SideTunnelState::Connecting { retry_attempt: 0 });
@@ -190,6 +191,15 @@ impl ConnectedState {
     async fn stop_side_tunnel_on_exit(&mut self) {
         if let Some(side_tunnel) = self.side_tunnel.take() {
             side_tunnel.handle.stop().await;
+        }
+    }
+
+    /// Instead of [`Self::stop_side_tunnel_on_exit`] when the two-hop tunnel
+    /// is gone already: the side tunnel's goodbyes reach nobody, and the
+    /// reconnect does not wait for them.
+    fn abandon_side_tunnel_on_exit(&mut self, shared_state: &mut SharedState) {
+        if let Some(side_tunnel) = self.side_tunnel.take() {
+            shared_state.stopping_side_tunnel = Some(side_tunnel.handle.stop_in_background());
         }
     }
 
@@ -294,7 +304,12 @@ impl ConnectedState {
         after_disconnect: PrivateActionAfterDisconnect,
         shared_state: &mut SharedState,
     ) -> NextTunnelState {
-        self.stop_side_tunnel_on_exit().await;
+        match after_disconnect {
+            PrivateActionAfterDisconnect::Offline { .. } => {
+                self.abandon_side_tunnel_on_exit(shared_state)
+            }
+            _ => self.stop_side_tunnel_on_exit().await,
+        }
         Self::reset_dns(shared_state).await;
         Self::reset_routes(shared_state).await;
 
@@ -313,7 +328,7 @@ impl ConnectedState {
             tracing::info!("Tunnel closed. Reconnecting.");
         }
 
-        self.stop_side_tunnel_on_exit().await;
+        self.abandon_side_tunnel_on_exit(shared_state);
         Self::reset_dns(shared_state).await;
         Self::reset_routes(shared_state).await;
 

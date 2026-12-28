@@ -844,6 +844,9 @@ pub struct SharedState {
     discovery_refresher_command_tx: mpsc::UnboundedSender<DiscoveryRefresherCommand>,
     wg_keys_db: WireguardKeysDb,
     user_agent: UserAgent,
+    /// The last session's side tunnel while it winds down in the background.
+    /// The next one waits for it.
+    stopping_side_tunnel: Option<side_tunnel::StoppingSideTunnel>,
     blacklisted_entry_gateways: BlacklistedGateways,
     /// Entry gateway shielded from blame after a drop; see [`GATEWAY_BLAME_GRACE`].
     /// On the tokio clock so that tests can advance it.
@@ -1271,6 +1274,7 @@ impl TunnelStateMachine {
             discovery_refresher_command_tx,
             wg_keys_db,
             user_agent,
+            stopping_side_tunnel: None,
             blacklisted_entry_gateways,
             entry_gateway_grace: None,
             short_session_strikes: ShortSessionStrikes::default(),
@@ -1332,6 +1336,11 @@ impl TunnelStateMachine {
         }
 
         tracing::debug!("Tunnel state machine is exiting...");
+
+        // It writes its mixnet client's state on the way out.
+        if let Some(side_tunnel) = self.shared_state.stopping_side_tunnel.take() {
+            side_tunnel.finished().await;
+        }
 
         self.dns_handler_shutdown_token.cancel();
         if let Err(e) = self.dns_handler_task.await {

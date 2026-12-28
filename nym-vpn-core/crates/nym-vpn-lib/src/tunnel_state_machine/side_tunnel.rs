@@ -103,11 +103,24 @@ impl SideTunnelHandle {
     /// Returns once the routes and the device are gone, or after
     /// [`STOP_TIMEOUT`].
     pub async fn stop(self) {
+        self.stop_in_background().finished().await;
+    }
+
+    /// Does not wait. The mixnet client takes its leave of the exit gateway,
+    /// and over a two-hop tunnel that is gone that is 7 s of timeouts.
+    pub fn stop_in_background(self) -> StoppingSideTunnel {
         self.shutdown_token.cancel();
-        if tokio::time::timeout(STOP_TIMEOUT, self.join_handle)
-            .await
-            .is_err()
-        {
+        StoppingSideTunnel(self.join_handle)
+    }
+}
+
+/// A side tunnel on its way out. Until it has finished it holds the device
+/// and the mixnet identity, so whatever needs either waits for it.
+pub struct StoppingSideTunnel(JoinHandle<()>);
+
+impl StoppingSideTunnel {
+    pub async fn finished(self) {
+        if tokio::time::timeout(STOP_TIMEOUT, self.0).await.is_err() {
             tracing::warn!("Side tunnel did not stop within {STOP_TIMEOUT:?}");
         }
     }
@@ -145,6 +158,7 @@ impl SideTunnel {
         gateway_cache_handle: GatewayCacheHandle,
         topology_service: VpnTopologyServiceHandle,
         wg_keys_db: WireguardKeysDb,
+        predecessor: Option<StoppingSideTunnel>,
     ) -> (SideTunnelHandle, mpsc::UnboundedReceiver<SideTunnelEvent>) {
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         let shutdown_token = CancellationToken::new();
@@ -165,7 +179,7 @@ impl SideTunnel {
             event_tx,
             shutdown_token: shutdown_token.clone(),
         };
-        let join_handle = tokio::spawn(side_tunnel.run());
+        let join_handle = tokio::spawn(side_tunnel.run(predecessor));
 
         (
             SideTunnelHandle {
@@ -176,10 +190,13 @@ impl SideTunnel {
         )
     }
 
-    async fn run(mut self) {
+    async fn run(mut self, predecessor: Option<StoppingSideTunnel>) {
         // Sessions in a row that did not last; zero after a stable one.
         let mut retry_attempt = 0;
         self.send_event(SideTunnelEvent::Connecting { retry_attempt });
+        if let Some(predecessor) = predecessor {
+            predecessor.finished().await;
+        }
         loop {
             let session_token = self.shutdown_token.child_token();
             let outcome = Box::pin(self.run_session(&session_token)).await;
@@ -611,6 +628,31 @@ mod tests {
         assert_eq!(retry_delay(4), INITIAL_RETRY_DELAY * 16);
         assert_eq!(retry_delay(5), MAX_RETRY_DELAY);
         assert_eq!(retry_delay(u32::MAX), MAX_RETRY_DELAY);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stopping_in_the_background_leaves_the_wait_to_the_next_one() {
+        const LEAVE: Duration = Duration::from_secs(7);
+        let shutdown_token = CancellationToken::new();
+        let token = shutdown_token.clone();
+        let handle = SideTunnelHandle {
+            shutdown_token,
+            join_handle: tokio::spawn(async move {
+                token.cancelled().await;
+                tokio::time::sleep(LEAVE).await;
+            }),
+        };
+        let started = tokio::time::Instant::now();
+        let stopping = handle.stop_in_background();
+        assert_eq!(started.elapsed(), Duration::ZERO);
+        stopping.finished().await;
+        assert_eq!(started.elapsed(), LEAVE, "told to stop, and waited for");
+
+        // One that hangs is waited for within bounds.
+        let hung = StoppingSideTunnel(tokio::spawn(std::future::pending()));
+        let started = tokio::time::Instant::now();
+        hung.finished().await;
+        assert_eq!(started.elapsed(), STOP_TIMEOUT);
     }
 
     #[test]
