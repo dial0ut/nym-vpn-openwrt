@@ -280,6 +280,10 @@ return baseclass.extend({
         return rpc.tunnelSet(cfg.ipv6, cfg.two_hop, cfg.killswitch, cfg.circumvention, cfg.legacy_split_tunnel, cfg.stealth_api, cfg.always_on);
     },
 
+    mixnetThroughFastSet: function(enabled) {
+        return rpc.mixnetThroughFastSet(enabled ? 'on' : 'off');
+    },
+
     // key is 'enabled' (gateway_independence) or 'notifications'
     // (family_reminders); only that key is sent so the daemon leaves the
     // other alone.

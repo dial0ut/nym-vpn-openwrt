@@ -176,7 +176,7 @@ fn method_signatures() -> Value {
         "tunnel_set": {
             "ipv6": "str", "two_hop": "str", "killswitch": "str", "legacy_split_tunnel": "str",
             "circumvention": "str", "stealth_api": "str", "gateway_independence": "str",
-            "family_reminders": "str", "always_on": "str", "loop_cover_delay": "str", "packet_delay": "str",
+            "family_reminders": "str", "always_on": "str", "mixnet_through_fast": "str", "loop_cover_delay": "str", "packet_delay": "str",
             "message_delay": "str", "disable_poisson": "str", "disable_cover": "str"
         },
         "account_get": {},
@@ -1265,6 +1265,10 @@ fn tunnel_flags_json(config: &VpnServiceConfig) -> serde_json::Map<String, Value
         "dual_tunnel".into(),
         json!(display_on_off(config.dual_tunnel)),
     );
+    out.insert(
+        "mixnet_through_fast".into(),
+        json!(display_on_off(config.mixnet_through_fast)),
+    );
     out
 }
 
@@ -1300,7 +1304,7 @@ fn degraded_tunnel_config(err: String) -> Value {
         "ipv6": "", "two_hop": "", "netstack": "", "lewes_protocol": "",
         "circumvention_transports": "", "killswitch": "", "legacy_split_tunnel": "",
         "stealth_api": "", "stealth_api_note": "", "gateway_independence": {},
-        "always_on": "", "dual_tunnel": "", "loop_cover_delay": "", "packet_delay": "",
+        "always_on": "", "dual_tunnel": "", "mixnet_through_fast": "", "loop_cover_delay": "", "packet_delay": "",
         "message_delay": "",
         "disable_poisson": "", "disable_cover": "",
         "raw_config": err,
@@ -1346,7 +1350,7 @@ async fn tunnel_get() -> Value {
             .join(", ")
     };
     let raw_config = format!(
-        "IPv6: {}\nTwo-hop: {}\n{}\nNetstack: {}\nCircumvention transports: {}\nKill-switch: {}\nLegacy-split-tunnel: {}\nStealth API connect: {}{}\nGateway independence: {}\nFamily reminders: {}\nAlways on: {}\nDual tunnel: {}\nInbound exemptions: {}\nMixnet traffic configuration: {}",
+        "IPv6: {}\nTwo-hop: {}\n{}\nNetstack: {}\nCircumvention transports: {}\nKill-switch: {}\nLegacy-split-tunnel: {}\nStealth API connect: {}{}\nGateway independence: {}\nFamily reminders: {}\nAlways on: {}\nDual tunnel: {}\nMixnet through fast mode: {}\nInbound exemptions: {}\nMixnet traffic configuration: {}",
         display_on_off(!config.disable_ipv6),
         display_on_off(config.enable_two_hop),
         LEWES_PROTOCOL_LINE,
@@ -1364,6 +1368,7 @@ async fn tunnel_get() -> Value {
         display_on_off(config.gateway_independence.enable_notifications),
         display_on_off(config.always_on),
         display_on_off(config.dual_tunnel),
+        display_on_off(config.mixnet_through_fast),
         inbound,
         config.mixnet_traffic,
     );
@@ -1382,6 +1387,7 @@ async fn tunnel_set(args: &Value) -> Value {
     let gateway_independence = arg_onoff(args, "gateway_independence");
     let family_reminders = arg_onoff(args, "family_reminders");
     let always_on = arg_onoff(args, "always_on");
+    let mixnet_through_fast = arg_onoff(args, "mixnet_through_fast");
     // Numeric ranges mirror the shell (and daemon-side) validation.
     let loop_cover_delay = arg_u32(args, "loop_cover_delay").filter(|v| *v <= 200);
     let packet_delay = arg_u32(args, "packet_delay").filter(|v| *v <= 200);
@@ -1404,6 +1410,7 @@ async fn tunnel_set(args: &Value) -> Value {
         && gateway_independence.is_none()
         && family_reminders.is_none()
         && always_on.is_none()
+        && mixnet_through_fast.is_none()
         && !any_mixnet
     {
         return fail("No tunnel parameters specified");
@@ -1443,6 +1450,9 @@ async fn tunnel_set(args: &Value) -> Value {
         }
         if let Some(enabled) = always_on {
             client.set_always_on(enabled).await?;
+        }
+        if let Some(enabled) = mixnet_through_fast {
+            client.set_mixnet_through_fast(enabled).await?;
         }
         if any_mixnet {
             let mut config = client.get_config().await?;

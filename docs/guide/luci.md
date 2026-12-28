@@ -184,6 +184,14 @@ mixnet, a line above the list shows whether the mixnet tunnel is up, and why not
 its gateways; mixnet routes have no connection while it is not. Their gateways are the Mixnet gateways, set from the connection
 panel; see [Fast and Mixnet](#fast-and-mixnet) and [Dual Tunnel](dual-tunnel.md).
 
+#### Reach the Mixnet Through Fast Mode
+
+On by default, and shown only while the list has a mixnet route. The mixnet tunnel then connects
+through the fast tunnel, so its entry gateway does not see your IP address. Off, it connects straight
+from the WAN, as Mixnet mode does. Mixnet routes only ever leave through the mixnet either way.
+Changing it reconnects only the mixnet tunnel. See
+[Dual Tunnel](dual-tunnel.md#reaching-the-mixnet-from-the-wan) for what each choice gives up.
+
 ### Legacy Split Tunneling (PBR)
 
 Listed under *Policy-based routing*. Hands routing to `luci-app-pbr`: only the traffic PBR selects

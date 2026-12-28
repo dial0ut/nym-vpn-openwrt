@@ -172,7 +172,7 @@ async function scenarioDisclosure() {
 
   const rowsWithMore = qa(t, '.nym-toggle-row').filter((r) => r.querySelector('.nym-more'));
   const titles = rowsWithMore.map((r) => r.querySelector('.nym-toggle-title').textContent);
-  check(eq(titles, ['Always On', 'Kill-Switch', 'Gateway Independence', 'Server Family Reminders', 'Circumvention Transports', 'Stealth API Connect', 'IPv6', 'Legacy Split Tunneling (PBR)', 'Disable Poisson Delays', 'Disable Background Cover Traffic', 'Custom DNS', 'Ad Blocking']), 'long-form text behind an expander on every switch row: ' + JSON.stringify(titles));
+  check(eq(titles, ['Always On', 'Kill-Switch', 'Gateway Independence', 'Server Family Reminders', 'Circumvention Transports', 'Stealth API Connect', 'IPv6', 'Reach the Mixnet Through Fast Mode', 'Legacy Split Tunneling (PBR)', 'Disable Poisson Delays', 'Disable Background Cover Traffic', 'Custom DNS', 'Ad Blocking']), 'long-form text behind an expander on every switch row: ' + JSON.stringify(titles));
   check(rowsWithMore.every((r) => {
     const b = r.querySelector('.nym-toggle-head .nym-info-btn');
     const p = r.querySelector('.nym-more');
@@ -997,6 +997,26 @@ async function scenarioSplit() {
   await sleep(20);
   check(eq(callsTo(tm, 'split_add'), [{ type: 'domain', mac: '', domain: 'exchange.example.com', label: '', via: 'mixnet' }]) && toasts(tm).indexOf('Added mixnet route') !== -1, 'add with the mixnet route');
   check(qa(tm, '.nym-split-row').length === 2 && qa(tm, '.nym-split-row .nym-split-via')[1].value === 'mixnet', 'added row shows its route');
+
+  // How the mixnet tunnel reaches its entry: only with a mixnet route.
+  const fastRow = (t) => byId(t, 'mixnet-through-fast-row');
+  const wanOnly = [{ id: 'x1', type: 'client', mac: 'aa:bb:cc:dd:ee:ff', enabled: 1, via: 'wan' }];
+  const tw = setup({ init: baseInit({ split_exclusions: wanOnly }), rpc: { split_set_via: { success: true } } });
+  check(fastRow(tw).style.display === 'none', 'no mixnet route: no through-Fast switch');
+  q(tw, '.nym-split-row .nym-split-via').value = 'mixnet';
+  fire(tw, q(tw, '.nym-split-row .nym-split-via'), 'change');
+  await sleep(20);
+  check(fastRow(tw).style.display !== 'none' && byId(tw, 'mixnet-through-fast-toggle').checked, 'first mixnet route: the switch appears, on by default');
+  const mixRoute = [Object.assign({}, wanOnly[0], { via: 'mixnet' })];
+  const tf = setup({ init: baseInit({ split_exclusions: mixRoute, tunnel_config: Object.assign({}, TUNNEL, { mixnet_through_fast: 'off' }) }), rpc: { tunnel_set: { success: true } } });
+  check(!byId(tf, 'mixnet-through-fast-toggle').checked, 'the switch shows the saved value');
+  setToggle(tf, 'mixnet-through-fast-toggle', true);
+  await sleep(20);
+  check(eq(callsTo(tf, 'tunnel_set'), [{ mixnet_through_fast: 'on' }]) && toasts(tf).some((m) => /through the fast tunnel/.test(m)), 'saved alone, with a toast');
+  const te = setup({ init: baseInit({ split_exclusions: mixRoute }), rpc: { tunnel_set: { success: false, error: 'boom' } } });
+  setToggle(te, 'mixnet-through-fast-toggle', false);
+  await sleep(20);
+  check(byId(te, 'mixnet-through-fast-toggle').checked && toasts(te).some((m) => /boom/.test(m)), 'failed save: switch goes back, error toasted');
 }
 
 async function scenarioDns() {

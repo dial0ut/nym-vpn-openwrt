@@ -79,6 +79,12 @@ pub struct SetParams {
     #[arg(long, value_parser = clap::value_parser!(BooleanOption))]
     dual_tunnel: Option<BooleanOption>,
 
+    /// Reach the dual tunnel's mixnet entry gateway through the two-hop tunnel,
+    /// so that it does not see your address (on, the default), or straight
+    /// from the WAN, as mixnet mode does (off).
+    #[arg(long, value_parser = clap::value_parser!(BooleanOption))]
+    mixnet_through_fast: Option<BooleanOption>,
+
     /// Enable Circumvention Transport (CT) wrapping for the connection to the entry gateway in two hop wireguard mode.
     #[arg(long, alias = "ct", value_parser = clap::value_parser!(BooleanOption))]
     circumvention_transports: Option<BooleanOption>,
@@ -168,6 +174,10 @@ impl Command {
                 );
                 println!("Always on: {}", display_on_off(config.always_on));
                 println!("Dual tunnel: {}", display_on_off(config.dual_tunnel));
+                println!(
+                    "Mixnet through fast mode: {}",
+                    display_on_off(config.mixnet_through_fast)
+                );
                 if config.inbound_exemptions.is_empty() {
                     println!("Inbound exemptions: none");
                 } else {
@@ -216,6 +226,12 @@ impl Command {
 
                 if let Some(dual_tunnel) = params.dual_tunnel {
                     rpc_client.set_dual_tunnel(*dual_tunnel).await?;
+                }
+
+                if let Some(mixnet_through_fast) = params.mixnet_through_fast {
+                    rpc_client
+                        .set_mixnet_through_fast(*mixnet_through_fast)
+                        .await?;
                 }
 
                 if let Some(two_hop) = params.two_hop {

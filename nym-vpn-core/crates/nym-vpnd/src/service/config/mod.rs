@@ -270,6 +270,7 @@ impl TryFrom<&nym_vpn_lib_types::VpnServiceConfig> for VpnServiceConfigExt {
             gateway_independence: v8::GatewayIndependence::from(&value.gateway_independence),
             always_on: value.always_on,
             dual_tunnel: value.dual_tunnel,
+            mixnet_through_fast: value.mixnet_through_fast,
             mixnet_entry_point: Some(mixnet_entry_point),
             mixnet_exit_point: Some(mixnet_exit_point),
         };

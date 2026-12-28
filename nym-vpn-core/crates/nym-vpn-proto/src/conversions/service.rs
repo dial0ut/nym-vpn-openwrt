@@ -94,6 +94,7 @@ impl TryFrom<proto::VpnServiceConfig> for nym_vpn_lib_types::VpnServiceConfig {
                 .unwrap_or_default(),
             always_on: value.always_on,
             dual_tunnel: value.dual_tunnel,
+            mixnet_through_fast: value.mixnet_through_fast,
         };
         Ok(config)
     }
@@ -154,6 +155,7 @@ impl From<nym_vpn_lib_types::VpnServiceConfig> for proto::VpnServiceConfig {
             )),
             always_on: value.always_on,
             dual_tunnel: value.dual_tunnel,
+            mixnet_through_fast: value.mixnet_through_fast,
             mixnet_entry_point,
             mixnet_exit_point,
         }

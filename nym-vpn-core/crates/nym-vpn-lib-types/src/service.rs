@@ -67,6 +67,10 @@ pub struct VpnServiceConfig {
     /// the side-tunnel fwmark (0x14f), which is unreachable whenever no mixnet
     /// tunnel carries it. Toggling it leaves the two-hop tunnel up.
     pub dual_tunnel: bool,
+    /// Whether that mixnet tunnel reaches its entry gateway through the
+    /// two-hop tunnel, which hides the home address from it, or straight from
+    /// the WAN, as in mixnet mode. Toggling it reconnects only that tunnel.
+    pub mixnet_through_fast: bool,
 }
 
 /// Observed state, not configuration: whether the configured DNS is in force.
@@ -175,6 +179,7 @@ impl fmt::Display for VpnServiceConfig {
         writeln!(f, "gateway_independence: {}", self.gateway_independence)?;
         writeln!(f, "always_on: {}", self.always_on)?;
         writeln!(f, "dual_tunnel: {}", self.dual_tunnel)?;
+        writeln!(f, "mixnet_through_fast: {}", self.mixnet_through_fast)?;
         writeln!(f, "mixnet traffic config: {}", self.mixnet_traffic)?;
 
         Ok(())
@@ -214,6 +219,7 @@ impl Default for VpnServiceConfig {
             gateway_independence: GatewayIndependence::default(),
             always_on: false,
             dual_tunnel: false,
+            mixnet_through_fast: true,
         }
     }
 }

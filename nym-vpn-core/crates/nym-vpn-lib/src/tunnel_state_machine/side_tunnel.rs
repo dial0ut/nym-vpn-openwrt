@@ -8,13 +8,15 @@
 //! it, while its own failures never touch the two-hop tunnel: it retries on
 //! its own. Its gateway connection is bound to the two-hop tunnel's exit
 //! device, so the mixnet entry never sees the home address, whatever the
-//! routing tables say, and the kill-switch admits no endpoint for it. While
-//! it is down the marked traffic is unreachable; the routing rules guarantee
-//! that, not this task.
+//! routing tables say, and the kill-switch admits no endpoint for it. With
+//! `mixnet_through_fast` off it leaves by the WAN instead, and the
+//! kill-switch admits the current entry for it. While the side tunnel is down
+//! the marked traffic is unreachable; the routing rules guarantee that, not
+//! this task.
 
 use std::{
     ffi::OsString,
-    net::IpAddr,
+    net::{IpAddr, SocketAddr},
     os::fd::{BorrowedFd, RawFd},
     sync::Arc,
     time::{Duration, Instant},
@@ -44,6 +46,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     Error, NymConfig, Result, RouteHandler, TunnelMetadata, TunnelSettings,
+    gateway_ext::GatewayExt,
     tunnel::{self, SelectedGateways, mixnet},
     tunnel_monitor::{
         DEFAULT_TUN_MTU, REGISTRATION_CLIENT_STARTUP_TIMEOUT, TunnelMonitor, registration_node,
@@ -79,6 +82,14 @@ pub enum SideTunnelEvent {
     /// not independent of each other. Selection is retried all the same, as
     /// the gateway directory changes.
     NotIndependent { violated: String },
+
+    /// About to connect to an entry gateway over the WAN. The firewall must
+    /// admit `endpoints`, and no entry before it, before the reply. Not sent
+    /// when the connection goes through the two-hop tunnel.
+    EntrySelected {
+        endpoints: Vec<SocketAddr>,
+        reply_tx: oneshot::Sender<()>,
+    },
 
     /// The device exists and the side-tunnel table routes into it. The
     /// firewall must admit it before the reply: the tunnel starts then.
@@ -133,8 +144,7 @@ pub struct SideTunnel {
     /// The two-hop tunnel's gateways, which take no role here: one operator
     /// must not see both the home address and the mixnet traffic.
     primary_gateways: [NodeIdentity; 2],
-    /// The two-hop tunnel's exit device, which carries the gateway connection.
-    primary_interface: String,
+    gateway_route: GatewayRoute,
     user_agent: UserAgent,
     route_handler: RouteHandler,
     gateway_cache_handle: GatewayCacheHandle,
@@ -152,7 +162,7 @@ impl SideTunnel {
         nym_config: NymConfig,
         tunnel_settings: TunnelSettings,
         primary_gateways: &SelectedGateways,
-        primary_interface: String,
+        gateway_route: GatewayRoute,
         user_agent: UserAgent,
         route_handler: RouteHandler,
         gateway_cache_handle: GatewayCacheHandle,
@@ -169,7 +179,7 @@ impl SideTunnel {
                 primary_gateways.entry_gateway().identity,
                 primary_gateways.exit_gateway().identity,
             ],
-            primary_interface,
+            gateway_route,
             user_agent,
             route_handler,
             gateway_cache_handle,
@@ -246,6 +256,14 @@ impl SideTunnel {
     async fn run_session(&mut self, session_token: &CancellationToken) -> Result<Duration> {
         let selected_gateways = self.select_gateways(session_token).await?;
         let entry = selected_gateways.entry_gateway().identity;
+        if matches!(self.gateway_route, GatewayRoute::Wan { .. }) {
+            let endpoints = selected_gateways.entry_gateway().endpoints();
+            self.announce("entry gateway", |reply_tx| SideTunnelEvent::EntrySelected {
+                endpoints,
+                reply_tx,
+            })
+            .await;
+        }
 
         let registration = session_token
             .run_until_cancelled(Box::pin(self.register(&selected_gateways, session_token)))
@@ -316,7 +334,7 @@ impl SideTunnel {
             .network
             .clone();
 
-        let primary_interface = OsString::from(&self.primary_interface);
+        let gateway_route = self.gateway_route.clone();
         let ticket_provider = crate::ticket_provider::spawn(
             self.nym_config.data_path.as_deref(),
             &nym_network,
@@ -345,9 +363,7 @@ impl SideTunnel {
             .custom_topology_provider(Box::new(self.topology_service.make_topology_provider()))
             .network_env(nym_network)
             .cancel_token(session_token.child_token())
-            .connection_fd_callback(Arc::new(move |fd| {
-                tie_to_two_hop_tunnel(fd, &primary_interface)
-            }))
+            .connection_fd_callback(Arc::new(move |fd| gateway_route.apply(fd)))
             .build();
 
         let registration_client = Box::pin(RegistrationClientBuilder::new(config).build()).await?;
@@ -421,7 +437,11 @@ impl SideTunnel {
             return Err(Error::AddRoutes(e));
         }
         tracing::info!("Side tunnel device {SIDE_TUNNEL_INTERFACE} is up");
-        self.announce_interface_up(metadata).await;
+        self.announce("interface up", |reply_tx| SideTunnelEvent::InterfaceUp {
+            metadata,
+            reply_tx,
+        })
+        .await;
 
         let mixnet_client_token = registration.mixnet_client.cancellation_token();
         let tunnel_token = session_token.child_token();
@@ -534,11 +554,16 @@ impl SideTunnel {
             .unwrap_or(DEFAULT_TUN_MTU)
     }
 
-    async fn announce_interface_up(&mut self, metadata: TunnelMetadata) {
+    /// Returns once the firewall has followed the event.
+    async fn announce(
+        &self,
+        what: &str,
+        event: impl FnOnce(oneshot::Sender<()>) -> SideTunnelEvent,
+    ) {
         let (reply_tx, reply_rx) = oneshot::channel();
-        self.send_event(SideTunnelEvent::InterfaceUp { metadata, reply_tx });
+        self.send_event(event(reply_tx));
         if tokio::time::timeout(REPLY_TIMEOUT, reply_rx).await.is_err() {
-            tracing::warn!("Side tunnel interface up reply timeout");
+            tracing::warn!("Side tunnel {what} reply timeout");
         }
     }
 
@@ -556,21 +581,41 @@ impl SideTunnel {
     }
 }
 
-/// Sends the gateway connection through the two-hop tunnel by device, not by
-/// the default route: legacy split tunneling withholds that route, and without
-/// IPv6 in the tunnel there is none for IPv6. Either would leave by the WAN.
-fn tie_to_two_hop_tunnel(fd: RawFd, interface: &OsString) {
-    // SAFETY: the caller owns the socket and keeps it open for the call.
-    let socket = unsafe { BorrowedFd::borrow_raw(fd) };
-    let Err(err) = BindToDevice.set(&socket, interface) else {
-        return;
-    };
-    // The device goes with the two-hop tunnel, and this session with it. The
-    // mark makes the connection fail until then: nothing but the side tunnel
-    // itself carries it.
-    tracing::warn!("Could not bind the side tunnel's gateway socket to {interface:?}: {err}");
-    if let Err(err) = Mark.set(&socket, &nym_routing::SIDE_TUNNEL_FWMARK) {
-        tracing::error!("Could not set fwmark on the side tunnel's gateway socket: {err}");
+/// How the gateway connection leaves the router.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub enum GatewayRoute {
+    /// Through the two-hop tunnel's exit device. By device, not by the default
+    /// route: legacy split tunneling withholds that route, and without IPv6 in
+    /// the tunnel there is none for IPv6. Either would leave by the WAN.
+    TwoHopTunnel { interface: OsString },
+
+    /// By the WAN, with the mark that keeps traffic out of the two-hop tunnel.
+    Wan { fwmark: u32 },
+}
+
+impl GatewayRoute {
+    /// For a socket that has not connected yet.
+    fn apply(&self, fd: RawFd) {
+        // SAFETY: the caller owns the socket and keeps it open for the call.
+        let socket = unsafe { BorrowedFd::borrow_raw(fd) };
+        let fwmark = match self {
+            Self::TwoHopTunnel { interface } => {
+                let Err(err) = BindToDevice.set(&socket, interface) else {
+                    return;
+                };
+                // The device goes with the two-hop tunnel, and this session
+                // with it. The mark makes the connection fail until then:
+                // nothing but the side tunnel itself carries it.
+                tracing::warn!(
+                    "Could not bind the side tunnel's gateway socket to {interface:?}: {err}"
+                );
+                &nym_routing::SIDE_TUNNEL_FWMARK
+            }
+            Self::Wan { fwmark } => fwmark,
+        };
+        if let Err(err) = Mark.set(&socket, fwmark) {
+            tracing::error!("Could not set fwmark on the side tunnel's gateway socket: {err}");
+        }
     }
 }
 
@@ -685,7 +730,10 @@ mod tests {
         use std::os::fd::AsRawFd;
 
         let socket = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
-        tie_to_two_hop_tunnel(socket.as_raw_fd(), &OsString::from("lo"));
+        GatewayRoute::TwoHopTunnel {
+            interface: OsString::from("lo"),
+        }
+        .apply(socket.as_raw_fd());
         assert_eq!(getsockopt(&socket, BindToDevice).unwrap(), "lo");
     }
 }

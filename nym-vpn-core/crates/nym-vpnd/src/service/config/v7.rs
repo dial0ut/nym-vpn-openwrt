@@ -79,6 +79,7 @@ impl TryFrom<VpnServiceConfig> for nym_vpn_lib_types::VpnServiceConfig {
             stealth_api: false,
             always_on: false,
             dual_tunnel: false,
+            mixnet_through_fast: true,
             gateway_independence: Default::default(),
             inbound_exemptions: Vec::new(),
         };

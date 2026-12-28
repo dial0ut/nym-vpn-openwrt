@@ -258,6 +258,18 @@ impl VpnServiceConfigManager {
         }
     }
 
+    pub async fn set_mixnet_through_fast(
+        &mut self,
+        mixnet_through_fast: bool,
+    ) -> Result<(), String> {
+        if self.config.mixnet_through_fast != mixnet_through_fast {
+            self.config.mixnet_through_fast = mixnet_through_fast;
+            self.save_config_and_send_event().await
+        } else {
+            Ok(())
+        }
+    }
+
     /// Takes effect on the next API request; the tunnel is not touched.
     pub async fn set_stealth_api(&mut self, stealth_api: bool) -> Result<(), String> {
         if self.config.stealth_api != stealth_api {
@@ -586,6 +598,7 @@ impl VpnServiceConfigManager {
                 .collect(),
             gateway_independence: self.config.gateway_independence,
             dual_tunnel: self.config.dual_tunnel,
+            mixnet_through_fast: self.config.mixnet_through_fast,
         }
     }
 }

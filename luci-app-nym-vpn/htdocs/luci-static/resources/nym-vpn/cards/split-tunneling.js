@@ -98,6 +98,7 @@ return baseclass.extend({
         var updateMixnetNote = function() {
             var routed = state.some(function(ex) { return isOn(ex) && viaOf(ex) === 'mixnet'; });
             mixnetNote.style.display = routed ? 'block' : 'none';
+            throughFastRow.style.display = routed ? '' : 'none';
             if (!routed) return;
             var note = mixnetRouteNote(store.status, store.tunnelSwitches.killswitch && !store.tunnelSwitches.legacy_split_tunnel,
                 api.sideTunnelRefusal(store.status));
@@ -105,6 +106,28 @@ return baseclass.extend({
             mixnetNote.textContent = note.text;
         };
         store.on('status', updateMixnetNote);
+
+        // Shown with the note: without a mixnet route there is no such tunnel.
+        // '' (daemon unreachable) and an older bridge's silence read as on,
+        // the daemon's default.
+        var throughFastRow = toggle.row({
+            rowId: 'mixnet-through-fast-row',
+            id: 'mixnet-through-fast-toggle',
+            title: 'Reach the Mixnet Through Fast Mode',
+            desc: 'Hides your IP address from the mixnet entry gateway.',
+            more: 'On, the mixnet tunnel connects through the fast tunnel: its entry gateway sees the fast exit\'s address instead of yours, and your ISP sees only the fast tunnel. Off, it connects straight from the WAN, as Mixnet mode does: the entry gateway sees your address, your ISP can tell that you use the mixnet, and the traffic no longer counts against the fast tunnel. Either way mixnet routes only ever leave through the mixnet. Changing it reconnects only the mixnet tunnel.',
+            docs: 'reach-the-mixnet-through-fast-mode',
+            checked: store.data.tunnel_config.mixnet_through_fast !== 'off',
+            onChange: toggle.saver({
+                save: function(enabled) { return api.mixnetThroughFastSet(enabled); },
+                onSuccess: function(enabled) {
+                    toast.show(enabled
+                        ? 'The mixnet tunnel now connects through the fast tunnel'
+                        : 'The mixnet tunnel now connects straight from the WAN', 'success');
+                },
+                disableWhileSaving: true
+            })
+        });
 
         var renderRow = function(ex) {
             var on = isOn(ex);
@@ -301,6 +324,7 @@ return baseclass.extend({
                 body: [
                     mixnetNote,
                     listEl,
+                    throughFastRow,
                     E('div', { 'class': 'nym-exemption-add' }, [
                         E('div', { 'class': 'nym-form-label' }, 'Add a Device'),
                         E('div', { 'class': 'nym-exemption-addrow' }, [clientSel, clientRoute, clientLabel, clientSave]),

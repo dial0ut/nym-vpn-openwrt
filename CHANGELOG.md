@@ -25,6 +25,11 @@ the GitHub release notes.
   Mixnet mode does, and LuCI and `nym-vpnc status` say why. `nym-vpnc tunnel
   set --dual-tunnel on` runs the mixnet tunnel for traffic marked `0x14f` by
   hand. See the Dual Tunnel guide.
+- The dual tunnel's mixnet side connects through the fast tunnel, so that its
+  entry gateway does not see your address. **Reach the Mixnet Through Fast
+  Mode**, in LuCI beside the mixnet routes, or `nym-vpnc tunnel set
+  --mixnet-through-fast off` makes it connect straight from the WAN instead,
+  as Mixnet mode does.
 - Fast and Mixnet mode each keep their own entry and exit gateways. A
   **Fast | Mixnet** switch on top of the LuCI connection panel picks the
   mode, and the pickers under it show that mode's gateways, remembering your

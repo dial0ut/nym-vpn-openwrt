@@ -12,7 +12,7 @@ use crate::tunnel_state_machine::{
     ConnectionData, NextTunnelState, PrivateActionAfterDisconnect, PrivateTunnelState,
     SessionStart, SharedState, TunnelCommand, TunnelInterface, TunnelMetadata,
     TunnelStateHandler,
-    side_tunnel::{self, SideTunnel, SideTunnelEvent, SideTunnelHandle},
+    side_tunnel::{self, GatewayRoute, SideTunnel, SideTunnelEvent, SideTunnelHandle},
     states::{ConnectingState, DisconnectingState},
     tunnel::SelectedGateways,
     tunnel_monitor::{TunnelMonitorEvent, TunnelMonitorEventReceiver, TunnelMonitorHandle},
@@ -83,6 +83,7 @@ impl ConnectedState {
                 dns_config: shared_state.tunnel_settings.resolved_dns_config(),
                 tunnel_interface: tunnel_interface.clone(),
                 side_tunnel: None,
+                side_entry_endpoints: Vec::new(),
                 allowed_endpoints: Vec::new(),
                 inbound_exemptions: shared_state.tunnel_settings.inbound_exemptions.clone(),
             }
@@ -150,15 +151,22 @@ impl ConnectedState {
     }
 
     fn start_side_tunnel(&mut self, shared_state: &mut SharedState) {
-        tracing::info!("Starting the mixnet side tunnel");
+        let gateway_route = if shared_state.tunnel_settings.mixnet_through_fast {
+            let exit_device = &self.tunnel_interface.exit_tunnel_metadata().interface;
+            GatewayRoute::TwoHopTunnel {
+                interface: exit_device.into(),
+            }
+        } else {
+            GatewayRoute::Wan {
+                fwmark: shared_state.tunnel_constants.fwmark,
+            }
+        };
+        tracing::info!("Starting the mixnet side tunnel, gateway route: {gateway_route:?}");
         let (handle, event_rx) = SideTunnel::start(
             shared_state.nym_config.clone(),
             shared_state.tunnel_settings.clone(),
             &self.selected_gateways,
-            self.tunnel_interface
-                .exit_tunnel_metadata()
-                .interface
-                .clone(),
+            gateway_route,
             shared_state.user_agent.clone(),
             shared_state.route_handler.clone(),
             shared_state.gateway_cache_handle.clone(),
@@ -180,7 +188,8 @@ impl ConnectedState {
         // Already done by the side tunnel, unless it did not stop in time.
         shared_state.route_handler.remove_side_tunnel_routes().await;
         self.connection_data.side_tunnel = None;
-        if self.firewall_policy_params.side_tunnel.take().is_some() {
+        let admitted_device = self.firewall_policy_params.side_tunnel.take().is_some();
+        if self.firewall_policy_params.forget_side_entry() || admitted_device {
             Self::set_firewall_policy(shared_state, &self.firewall_policy_params)?;
         }
         Ok(())
@@ -209,50 +218,57 @@ impl ConnectedState {
         shared_state: &mut SharedState,
     ) -> NextTunnelState {
         let previous = self.connection_data.side_tunnel.clone();
-        match event {
+        let mut reply_tx = None;
+        let policy_changed = match event {
             SideTunnelEvent::Connecting { retry_attempt } => {
                 self.connection_data.side_tunnel =
                     Some(SideTunnelState::Connecting { retry_attempt });
+                self.firewall_policy_params.forget_side_entry()
             }
             SideTunnelEvent::NotIndependent { violated } => {
                 self.connection_data.side_tunnel =
                     Some(SideTunnelState::NotIndependent { violated });
+                self.firewall_policy_params.forget_side_entry()
             }
-            SideTunnelEvent::InterfaceUp { metadata, reply_tx } => {
+            SideTunnelEvent::EntrySelected {
+                endpoints,
+                reply_tx: tx,
+            } => {
+                self.firewall_policy_params.side_entry_endpoints = endpoints;
+                reply_tx = Some(tx);
+                true
+            }
+            SideTunnelEvent::InterfaceUp {
+                metadata,
+                reply_tx: tx,
+            } => {
                 self.firewall_policy_params.side_tunnel = Some(metadata);
-                let result = Self::set_firewall_policy(shared_state, &self.firewall_policy_params);
-                _ = reply_tx.send(());
-                if let Err(e) = result {
-                    trace_err_chain!(e, "failed to admit the side tunnel in the firewall");
-                    return self
-                        .disconnect(
-                            PrivateActionAfterDisconnect::Error(
-                                ErrorStateReason::SetFirewallPolicy,
-                            ),
-                            shared_state,
-                        )
-                        .await;
-                }
+                reply_tx = Some(tx);
+                true
             }
             SideTunnelEvent::Up(connection_data) => {
                 self.connection_data.side_tunnel = Some(SideTunnelState::Up(*connection_data));
+                false
             }
-            SideTunnelEvent::Down => {
-                if self.firewall_policy_params.side_tunnel.take().is_some()
-                    && let Err(e) =
-                        Self::set_firewall_policy(shared_state, &self.firewall_policy_params)
-                {
-                    trace_err_chain!(e, "failed to drop the side tunnel from the firewall");
-                    return self
-                        .disconnect(
-                            PrivateActionAfterDisconnect::Error(
-                                ErrorStateReason::SetFirewallPolicy,
-                            ),
-                            shared_state,
-                        )
-                        .await;
-                }
-            }
+            SideTunnelEvent::Down => self.firewall_policy_params.side_tunnel.take().is_some(),
+        };
+
+        let result = if policy_changed {
+            Self::set_firewall_policy(shared_state, &self.firewall_policy_params)
+        } else {
+            Ok(())
+        };
+        if let Some(reply_tx) = reply_tx {
+            _ = reply_tx.send(());
+        }
+        if let Err(e) = result {
+            trace_err_chain!(e, "failed to follow the side tunnel in the firewall");
+            return self
+                .disconnect(
+                    PrivateActionAfterDisconnect::Error(ErrorStateReason::SetFirewallPolicy),
+                    shared_state,
+                )
+                .await;
         }
         self.same_or_updated(&previous)
     }
@@ -481,7 +497,7 @@ impl TunnelStateHandler for ConnectedState {
                             let previous = self.connection_data.side_tunnel.clone();
                             let wanted = shared_state.tunnel_settings.side_tunnel_enabled();
                             let running = self.side_tunnel.is_some();
-                            let restart = mixnet_only || diff.side_gateways_changed();
+                            let restart = mixnet_only || diff.side_gateways_changed() || diff.mixnet_through_fast_changed();
                             if running && (!wanted || restart)
                                 && let Err(e) = self.stop_side_tunnel(shared_state).await
                             {
@@ -565,6 +581,10 @@ struct ConnectedPolicyParameters {
     /// The side tunnel's device while it is up.
     side_tunnel: Option<TunnelMetadata>,
 
+    /// The entry gateway the side tunnel connects to over the WAN; empty
+    /// between attempts, and when it goes through the two-hop tunnel.
+    side_entry_endpoints: Vec<SocketAddr>,
+
     /// Outbound endpoints reachable while connected (cloudflared, frp, etc.).
     allowed_endpoints: Vec<nym_firewall::AllowedEndpoint>,
 
@@ -573,6 +593,11 @@ struct ConnectedPolicyParameters {
 }
 
 impl ConnectedPolicyParameters {
+    /// Whether there was one to forget.
+    fn forget_side_entry(&mut self) -> bool {
+        !std::mem::take(&mut self.side_entry_endpoints).is_empty()
+    }
+
     pub fn as_policy(&self) -> FirewallPolicy {
         // Allow websocket entry endpoints
         let mut peer_endpoints = self
@@ -587,6 +612,19 @@ impl ConnectedPolicyParameters {
                 )
             })
             .collect::<Vec<_>>();
+
+        // Only the daemon connects to it.
+        peer_endpoints.extend(
+            self.side_entry_endpoints
+                .iter()
+                .filter(|addr| addr.is_ipv4() || self.enable_ipv6)
+                .map(|addr| {
+                    AllowedEndpoint::new(
+                        Endpoint::from_socket_address(*addr, TransportProtocol::Tcp),
+                        AllowedClients::Root,
+                    )
+                }),
+        );
 
         // Allow WireGuard / Quic entry endpoint
         if let Some(addr) = self.wg_entry_endpoint {
@@ -693,6 +731,7 @@ mod tests {
             dns_config,
             tunnel_interface,
             side_tunnel: None,
+            side_entry_endpoints: Vec::new(),
             allowed_endpoints: Vec::new(),
             inbound_exemptions: Vec::new(),
         };
@@ -730,5 +769,45 @@ mod tests {
             peer_endpoints.len() >= entry_endpoints.len() + exit_endpoints.len(),
             "peer_endpoints should contain endpoints from both entry and exit gateways"
         );
+    }
+
+    #[test]
+    fn the_side_entry_is_admitted_for_the_daemon_only_and_can_be_forgotten() {
+        let v4: SocketAddr = "198.51.100.7:9000".parse().unwrap();
+        let v6: SocketAddr = "[2001:db8::7]:9000".parse().unwrap();
+        let mut params = ConnectedPolicyParameters {
+            enable_ipv6: false,
+            allow_lan: false,
+            wg_entry_endpoint: None,
+            ws_entry_endpoints: Vec::new(),
+            dns_config: nym_dns::DnsConfig::default().resolve(&[]),
+            tunnel_interface: TunnelInterface::One(TunnelMetadata {
+                interface: "test0".to_string(),
+                ips: Vec::new(),
+                ipv4_gateway: None,
+                ipv6_gateway: None,
+            }),
+            side_tunnel: None,
+            side_entry_endpoints: vec![v4, v6],
+            allowed_endpoints: Vec::new(),
+            inbound_exemptions: Vec::new(),
+        };
+        let admitted = |params: &ConnectedPolicyParameters| match params.as_policy() {
+            FirewallPolicy::Connected { peer_endpoints, .. } => peer_endpoints
+                .iter()
+                .map(|ep| (ep.endpoint.address, ep.clients.clone()))
+                .collect::<Vec<_>>(),
+            policy => panic!("not a connected policy: {policy:?}"),
+        };
+        assert_eq!(admitted(&params), [(v4, AllowedClients::Root)]);
+        params.enable_ipv6 = true;
+        assert_eq!(
+            admitted(&params),
+            [(v4, AllowedClients::Root), (v6, AllowedClients::Root)]
+        );
+
+        assert!(params.forget_side_entry());
+        assert_eq!(admitted(&params), []);
+        assert!(!params.forget_side_entry(), "nothing left to re-apply for");
     }
 }

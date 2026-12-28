@@ -197,6 +197,10 @@ pub struct TunnelSettings {
     /// [`nym_routing::SIDE_TUNNEL_FWMARK`]. That traffic is unreachable
     /// whenever no mixnet tunnel carries it.
     pub dual_tunnel: bool,
+
+    /// Whether the side tunnel's gateway connection goes through the two-hop
+    /// tunnel. Otherwise it leaves by the WAN, like a mixnet primary's.
+    pub mixnet_through_fast: bool,
 }
 
 impl TunnelSettings {
@@ -377,6 +381,9 @@ impl TunnelSettings {
         if self.dual_tunnel != other.dual_tunnel {
             diff.add(TunnelSettingsDiffFields::DualTunnel);
         }
+        if self.mixnet_through_fast != other.mixnet_through_fast {
+            diff.add(TunnelSettingsDiffFields::MixnetThroughFast);
+        }
 
         if diff.is_empty() { None } else { Some(diff) }
     }
@@ -401,6 +408,7 @@ pub enum TunnelSettingsDiffFields {
     InboundExemptions,
     GatewayIndependence,
     DualTunnel,
+    MixnetThroughFast,
     SideGateways,
 }
 
@@ -452,6 +460,10 @@ impl TunnelSettingsDiff {
         self.is_field_changed(&TunnelSettingsDiffFields::DualTunnel)
     }
 
+    pub fn mixnet_through_fast_changed(&self) -> bool {
+        self.is_field_changed(&TunnelSettingsDiffFields::MixnetThroughFast)
+    }
+
     pub fn side_gateways_changed(&self) -> bool {
         self.is_field_changed(&TunnelSettingsDiffFields::SideGateways)
     }
@@ -467,6 +479,7 @@ impl TunnelSettingsDiff {
                 TunnelSettingsDiffFields::AllowLan
                     | TunnelSettingsDiffFields::InboundExemptions
                     | TunnelSettingsDiffFields::DualTunnel
+                    | TunnelSettingsDiffFields::MixnetThroughFast
                     | TunnelSettingsDiffFields::SideGateways
             )
         })
@@ -1613,6 +1626,7 @@ mod tests {
             inbound_exemptions: Vec::new(),
             gateway_independence: GatewayIndependence::default(),
             dual_tunnel: false,
+            mixnet_through_fast: true,
         }
     }
 
@@ -1987,6 +2001,7 @@ mod tests {
                 ))
             }),
             diff_of(|s| s.dual_tunnel = true),
+            diff_of(|s| s.mixnet_through_fast = false),
             diff_of(|s| {
                 *s.side_entry_point = EntryPoint::Country {
                     two_letter_iso_country_code: "CH".to_owned(),

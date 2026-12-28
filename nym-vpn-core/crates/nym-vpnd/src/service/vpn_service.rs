@@ -108,6 +108,7 @@ pub enum VpnServiceCommand {
     SetStealthApi(oneshot::Sender<Result<(), String>>, bool),
     SetAlwaysOn(oneshot::Sender<Result<(), String>>, bool),
     SetDualTunnel(oneshot::Sender<Result<(), String>>, bool),
+    SetMixnetThroughFast(oneshot::Sender<Result<(), String>>, bool),
     GetAlwaysOnStatus(oneshot::Sender<AlwaysOnStatus>, ()),
     SetEnableGatewayIndependence(oneshot::Sender<Result<(), String>>, bool),
     SetGatewayIndependenceNotifications(oneshot::Sender<Result<(), String>>, bool),
@@ -1007,6 +1008,12 @@ impl NymVpnService {
                 let result = self.handle_set_always_on(always_on).await;
                 let _ = tx.send(result);
             }
+            VpnServiceCommand::SetMixnetThroughFast(tx, mixnet_through_fast) => {
+                let result = self
+                    .handle_set_mixnet_through_fast(mixnet_through_fast)
+                    .await;
+                let _ = tx.send(result);
+            }
             VpnServiceCommand::SetDualTunnel(tx, dual_tunnel) => {
                 let result = self.handle_set_dual_tunnel(dual_tunnel).await;
                 let _ = tx.send(result);
@@ -1312,6 +1319,19 @@ impl NymVpnService {
         let result = self
             .config_manager
             .set_legacy_split_tunnel(legacy_split_tunnel)
+            .await;
+        self.update_tunnel_settings_with_throttle();
+        result
+    }
+
+    /// Reconnects the mixnet side tunnel only; the two-hop tunnel stays.
+    async fn handle_set_mixnet_through_fast(
+        &mut self,
+        mixnet_through_fast: bool,
+    ) -> Result<(), String> {
+        let result = self
+            .config_manager
+            .set_mixnet_through_fast(mixnet_through_fast)
             .await;
         self.update_tunnel_settings_with_throttle();
         result

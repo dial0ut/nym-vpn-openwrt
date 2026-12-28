@@ -110,6 +110,7 @@ nym-vpnc tunnel set --stealth-api off      # default: cover domains only after a
 nym-vpnc tunnel set --gateway-independence off   # accept related entry/exit pairs (default: on)
 nym-vpnc tunnel set --family-reminders off       # stop reminding about related pairs (default: on)
 nym-vpnc tunnel set --always-on on               # connect at daemon start, keep retrying (default: off)
+nym-vpnc tunnel set --mixnet-through-fast off    # dual tunnel: reach the mixnet entry from the WAN (default: on)
 ```
 
 **Always On** makes the daemon connect when it starts — once a default route exists — and keep

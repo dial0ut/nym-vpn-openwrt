@@ -272,6 +272,22 @@ impl NymVpnService for CommandInterface {
         Ok(tonic::Response::new(()))
     }
 
+    async fn set_mixnet_through_fast(
+        &self,
+        request: tonic::Request<bool>,
+    ) -> Result<tonic::Response<()>> {
+        let mixnet_through_fast = request.into_inner();
+
+        self.send_and_wait(VpnServiceCommand::SetMixnetThroughFast, mixnet_through_fast)
+            .await
+            .map_err(|e| {
+                tonic::Status::internal(format!("Failed to set the mixnet tunnel's route: {e}"))
+            })?
+            .map_err(tonic::Status::internal)?;
+
+        Ok(tonic::Response::new(()))
+    }
+
     async fn set_dual_tunnel(&self, request: tonic::Request<bool>) -> Result<tonic::Response<()>> {
         let dual_tunnel = request.into_inner();
 
