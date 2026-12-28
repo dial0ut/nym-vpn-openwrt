@@ -44,8 +44,10 @@ its exit), connecting, refused (see *Gateways* below), or the VPN is disconnecte
 - **Gateways are yours to choose.** The mixnet routes use the Mixnet gateways, the same pair
   Mixnet mode uses: in LuCI the **Mixnet gateways** line under the Connect button, or
   `nym-vpnc gateway set --tunnel mixnet …`. **Automatic** (the default) picks a mixnet entry and
-  exit that are never one of the fast tunnel's two gateways. A gateway pinned for both tunnels
-  cannot work: the mixnet tunnel then fails and says so in the log. Changing the pair reconnects
+  exit that are never one of the fast tunnel's two gateways. The fast tunnel in turn leaves gateways
+  pinned here alone, unless your Fast selection offers nothing else: it carries the whole network,
+  so it goes first. A gateway both tunnels need cannot work: the mixnet tunnel then fails and says
+  so in the log. Changing the pair reconnects
   only the mixnet tunnel. After a failure the mixnet tunnel retries with backoff, avoiding the
   failed entry gateway for 20 minutes.
 - **One operator never runs both ends.** With

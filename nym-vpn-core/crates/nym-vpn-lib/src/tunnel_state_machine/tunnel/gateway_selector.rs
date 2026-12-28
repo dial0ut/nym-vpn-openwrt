@@ -268,6 +268,36 @@ async fn candidate_lists(
     }
 }
 
+/// [`PairSelection::select`] without the gateways in `exclude`, and without
+/// those in `reserved` unless no pair is left then: the two-hop tunnel
+/// carries the whole network, the side tunnel that wants them a few routes.
+fn select_sparing(
+    selection: &PairSelection,
+    entry_gateways: &GatewayList,
+    exit_gateways: &GatewayList,
+    criteria: GatewayIndependence,
+    exclude: &[NodeIdentity],
+    reserved: &[NodeIdentity],
+) -> Result<(Gateway, Gateway), GatewayDirectoryError> {
+    let select_without = |exclude: &[NodeIdentity]| {
+        selection.select(
+            &without_gateways(entry_gateways.clone(), exclude),
+            &without_gateways(exit_gateways.clone(), exclude),
+            criteria,
+        )
+    };
+    if reserved.is_empty() {
+        return select_without(exclude);
+    }
+    select_without(&[exclude, reserved].concat()).or_else(|err| {
+        tracing::warn!(
+            "No gateway pair without the gateways pinned for the mixnet tunnel ({err}); \
+             considering them too"
+        );
+        select_without(exclude)
+    })
+}
+
 /// `list` without the gateways in `exclude`.
 fn without_gateways(list: GatewayList, exclude: &[NodeIdentity]) -> GatewayList {
     if exclude.is_empty() {
@@ -328,10 +358,6 @@ async fn select_gateway_pair_excluding(
 
     let (entry_gateways, exit_gateways) =
         candidate_lists(gateway_cache_handle, tunnel_settings).await?;
-    let exclude = [exclude, &tunnel_settings.reserved_for_side_tunnel()].concat();
-    let entry_gateways = without_gateways(entry_gateways, &exclude);
-    let exit_gateways = without_gateways(exit_gateways, &exclude);
-
     tracing::info!("Found {} entry gateways", entry_gateways.len());
     tracing::info!("Found {} exit gateways", exit_gateways.len());
     if criteria.active() {
@@ -340,8 +366,14 @@ async fn select_gateway_pair_excluding(
         tracing::info!("Gateway independence criteria: off");
     }
 
-    let (entry_gateway, exit_gateway) =
-        selection.select(&entry_gateways, &exit_gateways, criteria)?;
+    let (entry_gateway, exit_gateway) = select_sparing(
+        &selection,
+        &entry_gateways,
+        &exit_gateways,
+        criteria,
+        exclude,
+        &tunnel_settings.reserved_for_side_tunnel(),
+    )?;
 
     tracing::info!(
         "Using entry gateway: {}, location: {}, family: {}, performance: {}",
@@ -682,6 +714,55 @@ mod tests {
             matches!(err, GatewayDirectoryError::EntryGatewayUnavailable(_)),
             "got {err:?}"
         );
+    }
+
+    #[test]
+    fn a_gateway_reserved_for_the_side_tunnel_is_spared_while_another_will_do() {
+        let gateways = two_operators();
+        let (entry_point, exit_point) = country("DE");
+        let selection = selection(entry_point, exit_point);
+        let select = |exclude: &[NodeIdentity], reserved: &[NodeIdentity]| {
+            select_sparing(
+                &selection,
+                &gateways,
+                &gateways,
+                GatewayIndependence::disabled(),
+                exclude,
+                reserved,
+            )
+        };
+        for _ in 0..20 {
+            let (entry, exit) = select(&[], &[identity(0)]).unwrap();
+            assert!(entry.identity() != identity(0) && exit.identity() != identity(0));
+        }
+
+        // Two of three reserved leave no pair: the network comes first.
+        let (entry, exit) = select(&[], &[identity(0), identity(1)]).unwrap();
+        assert_ne!(entry.identity(), exit.identity());
+
+        // What is excluded outright stays excluded.
+        assert!(select(&[identity(0), identity(1)], &[identity(2)]).is_err());
+    }
+
+    #[test]
+    fn a_reservation_does_not_cost_the_independence_of_the_pair() {
+        // Without gateway 2 only the related pair 0 and 1 is left.
+        let gateways = two_operators();
+        let (entry_point, exit_point) = country("DE");
+        let (entry, exit) = select_sparing(
+            &selection(entry_point, exit_point),
+            &gateways,
+            &gateways,
+            GatewayIndependence::default(),
+            &[],
+            &[identity(2)],
+        )
+        .unwrap();
+        assert!(gateways_are_independent(
+            &entry,
+            &exit,
+            GatewayIndependence::default()
+        ));
     }
 
     #[test]

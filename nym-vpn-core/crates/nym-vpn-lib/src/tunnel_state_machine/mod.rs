@@ -273,8 +273,9 @@ impl TunnelSettings {
     }
 
     /// Gateways the side tunnel's pair names outright. A two-hop selection
-    /// leaves them to it, whether or not the side tunnel runs yet, so that
-    /// starting it later cannot collide. The two-hop pair's own pins win.
+    /// leaves them to it where it can, whether or not the side tunnel runs
+    /// yet, so that starting it later does not collide. The two-hop pair's own
+    /// pins win.
     pub fn reserved_for_side_tunnel(&self) -> Vec<NodeIdentity> {
         if self.tunnel_type != TunnelType::Wireguard {
             return Vec::new();
