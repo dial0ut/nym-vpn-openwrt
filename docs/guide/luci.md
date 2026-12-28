@@ -122,8 +122,10 @@ first, then add the exemption here using the **WAN-side** port.
 On by default. Entry and exit must be run by different operators (*node families* in the NymVPN
 apps), sit in different networks (ASNs) and in different subnets. One operator seeing both ends of
 the tunnel could link your traffic going in and coming out, which is what the two hops are there
-to prevent; with this on, such a pair is refused. Turn it off to allow any combination. Takes
-effect on your next connect.
+to prevent; with this on, such a pair is refused. Turn it off to allow any combination. It covers
+both pairs, the Fast gateways and the Mixnet gateways, and so also the mixnet tunnel that
+[mixnet routes](dual-tunnel.md) use beside Fast mode. Takes effect on your next connect; changing
+it while connected reconnects at once.
 
 #### Server Family Reminders
 
@@ -178,8 +180,8 @@ device's DNS still goes through the tunnel.
 
 Each row's route is **Bypass VPN** (straight to the WAN) or **Mixnet** (through the mixnet while
 fast mode carries everything else). The add forms take a route too. While an entry routes via the
-mixnet, a line above the list shows whether the mixnet tunnel is up; mixnet routes have no
-connection while it is not. Their gateways are the Mixnet gateways, set from the connection
+mixnet, a line above the list shows whether the mixnet tunnel is up, and why not when it refuses
+its gateways; mixnet routes have no connection while it is not. Their gateways are the Mixnet gateways, set from the connection
 panel; see [Fast and Mixnet](#fast-and-mixnet) and [Dual Tunnel](dual-tunnel.md).
 
 ### Legacy Split Tunneling (PBR)

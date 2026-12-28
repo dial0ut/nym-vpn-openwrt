@@ -20,8 +20,11 @@ the GitHub release notes.
   which never drops when the mixnet tunnel starts, stops or fails. Mixnet
   routes never fall back to the fast tunnel or the WAN, kill-switch on or
   off, and a mixnet device's DNS goes through the mixnet too. Gateways are
-  picked automatically. `nym-vpnc tunnel set --dual-tunnel on` runs the
-  mixnet tunnel for traffic marked `0x14f` by hand. See the Dual Tunnel guide.
+  picked automatically. With Gateway Independence on, the mixnet tunnel
+  refuses an entry and exit of the same operator, network or subnet, as
+  Mixnet mode does, and LuCI and `nym-vpnc status` say why. `nym-vpnc tunnel
+  set --dual-tunnel on` runs the mixnet tunnel for traffic marked `0x14f` by
+  hand. See the Dual Tunnel guide.
 - Fast and Mixnet mode each keep their own entry and exit gateways. A
   **Fast | Mixnet** switch on top of the LuCI connection panel picks the
   mode, and the pickers under it show that mode's gateways, remembering your

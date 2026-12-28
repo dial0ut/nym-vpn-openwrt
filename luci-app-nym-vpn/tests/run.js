@@ -544,6 +544,20 @@ async function scenarioModeSwitch() {
   check(callsTo(tc, 'tunnel_set').length === 0 && callsTo(tc, 'disconnect').length === 0 && modeButton(tc, 'Fast').classList.contains('active'), 'connected Save: no mode change, no disconnect');
   check(toasts(tc).indexOf('Mixnet gateways saved — the mixnet tunnel reconnects') !== -1, 'side tunnel running -> toast says only it reconnects');
 
+  // A pair the mixnet tunnel refuses is reported beside the gateways to
+  // change, and goes away with the refusal.
+  const REFUSED = Object.assign({}, CONNECTED, { mode: 'wireguard', side_tunnel: { state: 'not_independent', violated: 'same ASN, <b>same</b> node family' } });
+  const tn = setup({ init: baseInit({ status: REFUSED }), rpc: { status: REFUSED, gateway_get: gwGet, gateway_list_full: { gateways: GATEWAYS } } });
+  await sleep(80);
+  const refusal = q(tn, '.nym-othergw-warning');
+  check(refusal.style.display === 'block' && /same ASN, <b>same<\/b> node family/.test(refusal.textContent) && !refusal.querySelector('b'), 'refused mixnet pair: reason under the Mixnet gateways line, as text');
+  const nst = tn.require('nym-vpn.store');
+  nst.applyStatus(FAST_UP);
+  check(refusal.style.display === 'none' && refusal.textContent === '', 'mixnet tunnel up: no warning');
+  nst.applyStatus(REFUSED);
+  nst.applyStatus({ state: 'disconnected' });
+  check(refusal.style.display === 'none', 'disconnected: no warning');
+
   // Mixnet mode: the line edits the Fast pair.
   const tm = setup({ init: baseInit({ tunnel_config: Object.assign({}, TUNNEL, { two_hop: 'off' }) }), rpc: { gateway_get: gwGet, gateway_list_full: { gateways: GATEWAYS } } });
   await sleep(80);
@@ -953,6 +967,8 @@ async function scenarioSplit() {
   const store = tm.require('nym-vpn.store');
   store.applyStatus(Object.assign({}, CONNECTED, { mode: 'wireguard', side_tunnel: { state: 'connecting', retry_attempt: 2 } }));
   check(/connecting \(retry 2\)/.test(note.textContent) && note.classList.contains('nym-note-warn'), 'mixnet note follows the poll: connecting, warned');
+  store.applyStatus(Object.assign({}, CONNECTED, { mode: 'wireguard', side_tunnel: { state: 'not_independent', violated: 'same node family' } }));
+  check(/not independent \(same node family\)/.test(note.textContent) && /Gateway Independence in Tunnel Settings/.test(note.textContent) && /no connection until then/.test(note.textContent) && note.classList.contains('nym-note-warn'), 'mixnet note: refused pair, the reason and the way out: ' + note.textContent);
   store.applyStatus(Object.assign({}, CONNECTED, { mode: 'mixnet' }));
   check(/Mixnet mode/.test(note.textContent), 'mixnet note: Mixnet mode carries everything');
   store.applyStatus({ state: 'disconnected' });

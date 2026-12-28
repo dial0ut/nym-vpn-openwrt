@@ -32,8 +32,7 @@ use nym_registration_client::{
     RegistrationMode, RegistrationResult,
 };
 use nym_vpn_lib_types::{
-    GatewayIndependence, GatewayLightInfo, MixnetConnectionData, NymAddress,
-    SideTunnelConnectionData, TunnelType,
+    GatewayLightInfo, MixnetConnectionData, NymAddress, SideTunnelConnectionData, TunnelType,
 };
 use nym_vpn_store::keys::wireguard::WireguardKeysDb;
 use time::OffsetDateTime;
@@ -75,6 +74,11 @@ pub enum SideTunnelEvent {
     /// Down, and an attempt pending or running. `retry_attempt` counts the
     /// sessions in a row that did not last.
     Connecting { retry_attempt: u32 },
+
+    /// Down, and refusing to connect: the gateways the settings allow are
+    /// not independent of each other. Selection is retried all the same, as
+    /// the gateway directory changes.
+    NotIndependent { violated: String },
 
     /// The device exists and the side-tunnel table routes into it. The
     /// firewall must admit it before the reply: the tunnel starts then.
@@ -181,10 +185,12 @@ impl SideTunnel {
             let outcome = Box::pin(self.run_session(&session_token)).await;
             session_token.cancel();
 
+            let mut violated = None;
             let stable = match outcome {
                 Ok(lifetime) => lifetime >= STABLE_SESSION,
                 Err(_) if self.shutdown_token.is_cancelled() => false,
                 Err(e) => {
+                    violated = violated_independence(&e);
                     trace_err_chain!(e, "Side tunnel attempt failed");
                     false
                 }
@@ -198,9 +204,12 @@ impl SideTunnel {
             } else {
                 retry_attempt.saturating_add(1)
             };
-            // Sent before the wait, so that the state reads "connecting"
-            // from the moment the tunnel is down.
-            self.send_event(SideTunnelEvent::Connecting { retry_attempt });
+            // Sent before the wait, so that the state is right from the moment
+            // the tunnel is down.
+            self.send_event(match violated {
+                Some(violated) => SideTunnelEvent::NotIndependent { violated },
+                None => SideTunnelEvent::Connecting { retry_attempt },
+            });
             let delay = retry_delay(retry_attempt);
             tracing::info!("Side tunnel down; retrying in {delay:?}");
             if self
@@ -253,33 +262,18 @@ impl SideTunnel {
                 );
             }
         }
-        let select = |criteria| {
-            tunnel::select_gateways(
-                self.gateway_cache_handle.clone(),
-                &self.blacklisted_entry_gateways,
-                &settings,
-                criteria,
-                self.wg_keys_db.clone(),
-                &self.primary_gateways,
-                session_token.child_token(),
-            )
-        };
-        match select(settings.independence_criteria(false)).await {
-            Err(tunnel::Error::SelectGateways(err))
-                if matches!(
-                    *err,
-                    GatewayDirectoryError::NeedsRelaxedIndependenceCriteria { .. }
-                ) =>
-            {
-                // Nobody is there to ask, as there is for the two-hop pair.
-                tracing::warn!(
-                    "No independent mixnet gateway pair; the side tunnel connects without the \
-                     independence criteria"
-                );
-                Ok(select(GatewayIndependence::disabled()).await?)
-            }
-            result => Ok(result?),
-        }
+        // A pair that fails the criteria is refused, as in Mixnet mode. The
+        // "connect anyway" of a two-hop session was about the two-hop pair.
+        Ok(tunnel::select_gateways(
+            self.gateway_cache_handle.clone(),
+            &self.blacklisted_entry_gateways,
+            &settings,
+            settings.independence_criteria(false),
+            self.wg_keys_db.clone(),
+            &self.primary_gateways,
+            session_token.child_token(),
+        )
+        .await?)
     }
 
     async fn register(
@@ -563,6 +557,22 @@ fn tie_to_two_hop_tunnel(fd: RawFd, interface: &OsString) {
     }
 }
 
+/// The criteria that ruled the gateway pair out, when that is what failed.
+fn violated_independence(error: &Error) -> Option<String> {
+    let Error::Tunnel(error) = error else {
+        return None;
+    };
+    let tunnel::Error::SelectGateways(error) = error.as_ref() else {
+        return None;
+    };
+    match error.as_ref() {
+        GatewayDirectoryError::NeedsRelaxedIndependenceCriteria { violated } => {
+            Some(violated.clone())
+        }
+        _ => None,
+    }
+}
+
 /// Automatic gateways: random mixnet entry and exit, the independence
 /// criteria and the performance thresholds of the two-hop settings.
 fn side_selection_settings(primary: &TunnelSettings) -> TunnelSettings {
@@ -601,6 +611,29 @@ mod tests {
         assert_eq!(retry_delay(4), INITIAL_RETRY_DELAY * 16);
         assert_eq!(retry_delay(5), MAX_RETRY_DELAY);
         assert_eq!(retry_delay(u32::MAX), MAX_RETRY_DELAY);
+    }
+
+    #[test]
+    fn only_a_related_pair_counts_as_a_refusal() {
+        let select = |error| Error::from(tunnel::Error::SelectGateways(Box::new(error)));
+        assert_eq!(
+            violated_independence(&select(
+                GatewayDirectoryError::NeedsRelaxedIndependenceCriteria {
+                    violated: "same node family".to_owned(),
+                }
+            )),
+            Some("same node family".to_owned())
+        );
+        assert_eq!(
+            violated_independence(&select(GatewayDirectoryError::SameEntryAndExitGateway {
+                identity: "id".to_owned(),
+            })),
+            None
+        );
+        assert_eq!(
+            violated_independence(&Error::from(tunnel::Error::Cancelled)),
+            None
+        );
     }
 
     /// Unprivileged since Linux 5.7.

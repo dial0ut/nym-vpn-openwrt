@@ -204,6 +204,10 @@ impl ConnectedState {
                 self.connection_data.side_tunnel =
                     Some(SideTunnelState::Connecting { retry_attempt });
             }
+            SideTunnelEvent::NotIndependent { violated } => {
+                self.connection_data.side_tunnel =
+                    Some(SideTunnelState::NotIndependent { violated });
+            }
             SideTunnelEvent::InterfaceUp { metadata, reply_tx } => {
                 self.firewall_policy_params.side_tunnel = Some(metadata);
                 let result = Self::set_firewall_policy(shared_state, &self.firewall_policy_params);

@@ -537,9 +537,16 @@ message SideTunnelState {
     MixnetConnectionData tunnel = 4;
   }
 
+  // Refused: the gateway pair fails the gateway independence criteria.
+  message NotIndependent {
+    // The criteria that fail, as text.
+    string violated = 1;
+  }
+
   oneof state {
     Connecting connecting = 1;
     Up up = 2;
+    NotIndependent not_independent = 3;
   }
 }
 

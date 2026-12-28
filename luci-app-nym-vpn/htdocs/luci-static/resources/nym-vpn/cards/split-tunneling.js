@@ -52,7 +52,7 @@ var routeSelect = function(attrs, via) {
 };
 
 // What the mixnet routes have right now, from the live status.
-var mixnetRouteNote = function(status, killswitchOn) {
+var mixnetRouteNote = function(status, killswitchOn, refusal) {
     var st = status || {};
     var side = st.side_tunnel;
     if (!st.connected)
@@ -65,6 +65,8 @@ var mixnetRouteNote = function(status, killswitchOn) {
         var exit = side.exit && (side.exit.name || side.exit.country);
         return { warn: false, text: 'Mixnet tunnel up' + (exit ? ', exiting via ' + exit : '') + '.' };
     }
+    if (refusal)
+        return { warn: true, text: refusal + ' Mixnet routes have no connection until then.' };
     if (side && side.state === 'connecting') {
         var retry = side.retry_attempt ? ' (retry ' + side.retry_attempt + ')' : '';
         return { warn: true, text: 'Mixnet tunnel connecting' + retry + '. Mixnet routes have no connection until it is up.' };
@@ -97,7 +99,8 @@ return baseclass.extend({
             var routed = state.some(function(ex) { return isOn(ex) && viaOf(ex) === 'mixnet'; });
             mixnetNote.style.display = routed ? 'block' : 'none';
             if (!routed) return;
-            var note = mixnetRouteNote(store.status, store.tunnelSwitches.killswitch && !store.tunnelSwitches.legacy_split_tunnel);
+            var note = mixnetRouteNote(store.status, store.tunnelSwitches.killswitch && !store.tunnelSwitches.legacy_split_tunnel,
+                api.sideTunnelRefusal(store.status));
             mixnetNote.className = 'nym-note' + (note.warn ? ' nym-note-warn' : '');
             mixnetNote.textContent = note.text;
         };
@@ -341,10 +344,10 @@ return baseclass.extend({
             onChange: function(ev) {
                 var on = ev.target.checked;
                 splitMount.style.display = on ? 'none' : 'block';
+                legacyNote.textContent = legacyText();
                 legacyNote.style.display = on ? 'block' : 'none';
                 tunnelFlow.setSwitch(store, api, 'legacy_split_tunnel', on);
             }
-                legacyNote.textContent = legacyText();
         });
 
         return card.create({

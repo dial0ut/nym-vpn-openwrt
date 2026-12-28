@@ -15,7 +15,7 @@ disabling the last mixnet route stops it. Neither change drops the fast tunnel, 
 network does not notice.
 
 A line above the list says what the mixnet routes have right now: the mixnet tunnel is up (with
-its exit), connecting, or the VPN is disconnected.
+its exit), connecting, refused (see *Gateways* below), or the VPN is disconnected.
 
 ## What to expect
 
@@ -38,12 +38,16 @@ its exit), connecting, or the VPN is disconnected.
 - **Gateways are yours to choose.** The mixnet routes use the Mixnet gateways, the same pair
   Mixnet mode uses: in LuCI the **Mixnet gateways** line under the Connect button, or
   `nym-vpnc gateway set --tunnel mixnet …`. **Automatic** (the default) picks a mixnet entry and
-  exit that are never one of the fast tunnel's two gateways, with your gateway independence
-  This holds with [legacy split tunneling](split-tunneling.md#legacy-split-tunneling-inclusive-pbr)
-  too, where the rest of your traffic uses the WAN.
-  criteria applied. A gateway pinned for both tunnels cannot work: the mixnet tunnel then fails
-  and says so in the log. Changing the pair reconnects only the mixnet tunnel. After a failure the
-  mixnet tunnel retries with backoff, avoiding the failed entry gateway for 20 minutes.
+  exit that are never one of the fast tunnel's two gateways. A gateway pinned for both tunnels
+  cannot work: the mixnet tunnel then fails and says so in the log. Changing the pair reconnects
+  only the mixnet tunnel. After a failure the mixnet tunnel retries with backoff, avoiding the
+  failed entry gateway for 20 minutes.
+- **One operator never runs both ends.** With
+  [Gateway Independence](luci.md#gateway-independence) on, the default, the mixnet tunnel refuses an
+  entry and exit of the same operator (node family), network (ASN) or subnet, as Mixnet mode does.
+  It says why under the Connect button and above the list, and mixnet routes have no connection
+  until you pick other gateways or turn the setting off. *Connect anyway* for the fast tunnel's pair
+  does not extend to this one.
 - **Mixnet mode needs none of this.** With the whole VPN in Mixnet mode, mixnet routes simply
   follow the main tunnel.
 - **IPv6.** Mixnet devices get IPv6 through the mixnet only when IPv6 is enabled. Otherwise their

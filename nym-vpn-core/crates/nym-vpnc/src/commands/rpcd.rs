@@ -831,12 +831,15 @@ async fn status() -> Value {
     Value::Object(out)
 }
 
-/// {state: connecting, retry_attempt} or {state: up, connected_seconds,
-/// entry, exit}: the dual tunnel's mixnet side.
+/// {state: connecting, retry_attempt}, {state: not_independent, violated} or
+/// {state: up, connected_seconds, entry, exit}: the dual tunnel's mixnet side.
 async fn side_tunnel_json(client: &mut RpcClient, side_tunnel: &SideTunnelState) -> Value {
     match side_tunnel {
         SideTunnelState::Connecting { retry_attempt } => {
             json!({ "state": "connecting", "retry_attempt": retry_attempt })
+        }
+        SideTunnelState::NotIndependent { violated } => {
+            json!({ "state": "not_independent", "violated": violated })
         }
         SideTunnelState::Up(data) => {
             let mut out = serde_json::Map::new();
