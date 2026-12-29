@@ -21,7 +21,9 @@ Per `{proto, port}`:
 
 - A `mangle` rule sets the inbound connection's conntrack mark on the WAN interface, **before
   DNAT runs**, so the match is against the original public port.
-- `meta mark set ct mark` restores that mark onto the reply packet.
+- A second rule restores that mark onto the reply packet. Both rules use only the daemon's own
+  bits of the conntrack mark (`0x1ff`), so firmware that keeps its own bits there, such as
+  GL.iNet's, does not get in the way.
 - `ip rule fwmark 0x14e lookup main` at priority 90 sends marked replies via the main routing
   table (real WAN) rather than the tunnel table.
 - The kill-switch's filter chains get `meta mark 0x14e accept`, so the reject-all rule does not

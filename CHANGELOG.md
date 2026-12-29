@@ -99,6 +99,11 @@ the GitHub release notes.
 - Removing one bypass domain from the split-tunnel list, or a
   `firewall restart`, sent the remaining domains through the VPN until each
   device looked them up again. They keep their route now.
+- Port forwards allowed under Inbound Services stopped answering while the VPN
+  was connected on GL.iNet routers. Their firmware adds a bit of its own to
+  the connection mark, the daemon's rules then no longer recognised the
+  connection, and the replies went into the tunnel. The rules now look only
+  at the daemon's own bits.
 - After removing and reinstalling the package, LuCI listed the split-tunnel
   entries as active but nothing applied them until the next edit. The service
   now applies the list whenever it starts, which also covers a list restored

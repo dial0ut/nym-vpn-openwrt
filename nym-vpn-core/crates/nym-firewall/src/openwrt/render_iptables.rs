@@ -122,7 +122,10 @@ fn render_rule(rule: &Rule, family: AddrFamily) -> String {
         parts.push(format!("-m mark --mark {mark:#x}"));
     }
     if let Some(ct_mark) = m.ct_mark {
-        parts.push(format!("-m connmark --mark {ct_mark:#x}"));
+        parts.push(format!(
+            "-m connmark --mark {:#x}/{:#x}",
+            ct_mark.value, ct_mark.mask
+        ));
     }
     if let Some(uid) = m.skuid {
         parts.push(format!("-m owner --uid-owner {uid}"));
@@ -139,8 +142,14 @@ fn render_rule(rule: &Rule, family: AddrFamily) -> String {
         Verdict::Return => parts.push("-j RETURN".into()),
         Verdict::Drop => parts.push("-j DROP".into()),
         Verdict::Reject => parts.push(format!("-j REJECT --reject-with {}", reject_with(rule, family))),
-        Verdict::SetCtMark(n) => parts.push(format!("-j CONNMARK --set-mark {n:#x}")),
-        Verdict::RestoreMark => parts.push("-j CONNMARK --restore-mark".into()),
+        Verdict::SetCtMark(mark) => parts.push(format!(
+            "-j CONNMARK --set-xmark {:#x}/{:#x}",
+            mark.value, mark.mask
+        )),
+        // The full nfmask: the whole packet mark is replaced, as on nft.
+        Verdict::RestoreMark { mask } => parts.push(format!(
+            "-j CONNMARK --restore-mark --nfmask 0xffffffff --ctmask {mask:#x}"
+        )),
     }
     parts.join(" ")
 }
@@ -287,32 +296,30 @@ mod tests {
         );
     }
 
+    const EXEMPT: MaskedMark = MaskedMark::new(0x14e, 0x1ff);
+
     #[test]
     fn renders_set_ct_mark_on_new_inbound_v4() {
-        let rule = Rule::set_ct_mark(Family::V4, 0x14e)
+        let rule = Rule::set_ct_mark(Family::V4, EXEMPT)
             .iif("wan")
             .proto(Proto::Tcp)
             .dport(443)
             .ct_new();
         assert_eq!(
             render_rule(&rule, AddrFamily::V4),
-            "-i wan -p tcp --dport 443 -m conntrack --ctstate NEW -j CONNMARK --set-mark 0x14e"
+            "-i wan -p tcp --dport 443 -m conntrack --ctstate NEW \
+             -j CONNMARK --set-xmark 0x14e/0x1ff"
         );
     }
 
     #[test]
-    fn renders_ct_mark_scoped_restore() {
-        let rule = Rule::restore_mark(Family::Inet).ct_mark_eq(0x14e);
+    fn renders_restore_of_the_masked_ct_mark() {
+        let rule = Rule::restore_mark(Family::Inet, EXEMPT);
         assert_eq!(
             render_rule(&rule, AddrFamily::V4),
-            "-m connmark --mark 0x14e -j CONNMARK --restore-mark"
+            "-m connmark --mark 0x14e/0x1ff \
+             -j CONNMARK --restore-mark --nfmask 0xffffffff --ctmask 0x1ff"
         );
-    }
-
-    #[test]
-    fn renders_restore_mark() {
-        let rule = Rule::restore_mark(Family::Inet);
-        assert_eq!(render_rule(&rule, AddrFamily::V4), "-j CONNMARK --restore-mark");
     }
 
     #[test]
@@ -386,22 +393,26 @@ mod tests {
     #[test]
     fn render_emits_mangle_table_when_non_empty() {
         let mut rs = RuleSet::default();
-        rs.mangle.prerouting.push(Rule::restore_mark(Family::Inet));
+        rs.mangle.prerouting.push(Rule::restore_mark(Family::Inet, EXEMPT));
         rs.mangle.prerouting.push(
-            Rule::set_ct_mark(Family::V4, 0x14e)
+            Rule::set_ct_mark(Family::V4, EXEMPT)
                 .iif("wan")
                 .proto(Proto::Tcp)
                 .dport(443)
                 .ct_new(),
         );
-        rs.mangle.output.push(Rule::restore_mark(Family::Inet));
+        rs.mangle.output.push(Rule::restore_mark(Family::Inet, EXEMPT));
         let v4 = render(&rs, AddrFamily::V4);
         assert!(v4.starts_with("*mangle\n"));
         assert!(v4.contains(":NYM_MANGLE_PREROUTING - [0:0]"));
         assert!(v4.contains(":NYM_MANGLE_OUTPUT - [0:0]"));
-        assert!(v4.contains("-A NYM_MANGLE_PREROUTING -j CONNMARK --restore-mark"));
-        assert!(v4.contains("-A NYM_MANGLE_PREROUTING -i wan -p tcp --dport 443 -m conntrack --ctstate NEW -j CONNMARK --set-mark 0x14e"));
-        assert!(v4.contains("-A NYM_MANGLE_OUTPUT -j CONNMARK --restore-mark"));
+        assert!(v4.contains(
+            "-A NYM_MANGLE_PREROUTING -m connmark --mark 0x14e/0x1ff -j CONNMARK --restore-mark"
+        ));
+        assert!(v4.contains("-A NYM_MANGLE_PREROUTING -i wan -p tcp --dport 443 -m conntrack --ctstate NEW -j CONNMARK --set-xmark 0x14e/0x1ff"));
+        assert!(v4.contains(
+            "-A NYM_MANGLE_OUTPUT -m connmark --mark 0x14e/0x1ff -j CONNMARK --restore-mark"
+        ));
         let commits: Vec<&str> = v4.matches("COMMIT").collect();
         assert_eq!(commits.len(), 2, "expected COMMIT for both *mangle and *filter");
     }
