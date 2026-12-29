@@ -41,7 +41,8 @@ Everything else depends on this job, so a release that violates any of it never 
 - the tagged commit is an ancestor of **both** `origin/develop` and `origin/openwrt`
 - `CHANGELOG.md` at that tag has a `## [VERSION]` section
 
-It also decides whether this is a pre-release: any version with a `-` suffix (`1.36.0-rc1`).
+It also decides whether this is a pre-release: any version with a `-` suffix (`1.36.0-rc1`). See
+[Release candidates](#release-candidates) for what differs.
 
 ### 2. Build
 
@@ -74,7 +75,7 @@ one `.ipk` and one `.apk` per architecture:
 | armv5te | `arm_arm926ej-s` |
 
 Output is `nym-vpn_{version}_{openwrt_arch}.ipk` and `.apk`, uploaded as one `packages`
-artifact.
+artifact. `scripts/pkg-version.sh` gives the version inside the package.
 
 ### 4. Build and smoke-test the feed
 
@@ -137,6 +138,22 @@ packages.dial0ut.org/
     │   └── packages.adb
     └── ...
 ```
+
+## Release candidates
+
+`scripts/release.sh 1.37.0-rc1` ships a build for testers: a GitHub pre-release with every package,
+which the package feed never offers. It differs from a release in four ways:
+
+- `openwrt` does not move. It holds the released state, and the docs site deploys from it.
+- `CHANGELOG.md` is not touched. The notes are the `[Unreleased]` section, which the final release
+  then promotes as a whole.
+- The packages carry `1.37.0_rc1-r0` (apk) and `1.37.0~rc1` (opkg), so that both package managers
+  see `1.37.0` as an upgrade.
+- The release notes install it by name:
+  `curl -fsSL .../releases/download/v1.37.0-rc1/install.sh | NYM_VERSION=v1.37.0-rc1 sh`.
+  With `NYM_VERSION` set, `install.sh` downloads from that version's GitHub release.
+
+Only `-rcN` is accepted. There are no nightly builds.
 
 ## Pinned toolchains
 

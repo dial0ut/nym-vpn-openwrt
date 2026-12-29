@@ -4,7 +4,11 @@
 #
 # Usage: release.sh <version> [--dry-run]
 #
-#   version    - New version, no 'v' prefix (e.g., "1.31.0")
+#   version    - New version, no 'v' prefix (e.g., "1.31.0"), or a release
+#                candidate ("1.31.0-rc1"): a GitHub pre-release that stays out of
+#                the package feed. It leaves openwrt alone, which is the released
+#                state (the docs site deploys from it), and its notes are the
+#                [Unreleased] section, which stays for the final release.
 #   --dry-run  - Print every mutating command instead of running it
 
 set -euo pipefail
@@ -29,12 +33,14 @@ if [ -z "$VERSION" ]; then
     exit 1
 fi
 
-if ! echo "$VERSION" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
-    echo "Error: '$VERSION' is not a valid version (expected X.Y.Z, no 'v' prefix)"
+# Only -rcN: scripts/pkg-version.sh translates no other suffix for apk and opkg.
+if ! echo "$VERSION" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?$'; then
+    echo "Error: '$VERSION' is not a valid version (expected X.Y.Z or X.Y.Z-rcN, no 'v' prefix)"
     exit 1
 fi
 
 TAG="v$VERSION"
+case "$VERSION" in *-rc*) RC=1 ;; *) RC=0 ;; esac
 
 run() {
     if [ "$DRY_RUN" = 1 ]; then
@@ -103,7 +109,8 @@ fi
 CURRENT_VERSION="$(grep -m1 '^version = ' "$CARGO_TOML" | cut -d'"' -f2)"
 [ -n "$CURRENT_VERSION" ] || fail "could not parse workspace version from $CARGO_TOML"
 [ "$VERSION" != "$CURRENT_VERSION" ] || fail "version $VERSION is already the current version"
-NEWEST="$(printf '%s\n%s\n' "$CURRENT_VERSION" "$VERSION" | sort -V | tail -1)"
+# '~' sorts before the end of the string: 1.31.0~rc1 is older than 1.31.0.
+NEWEST="$(printf '%s\n%s\n' "$CURRENT_VERSION" "$VERSION" | tr - '~' | sort -V | tail -1 | tr '~' -)"
 [ "$NEWEST" = "$VERSION" ] || fail "version $VERSION is older than current $CURRENT_VERSION"
 
 [ -f "$CHANGELOG" ] || fail "CHANGELOG.md not found"
@@ -130,7 +137,7 @@ echo "=== Bump ==="
 if [ "$DRY_RUN" = 1 ]; then
     echo "[dry-run] set version = \"$VERSION\" in $CARGO_TOML"
     echo "[dry-run] (cd nym-vpn-core && cargo update --workspace)"
-    echo "[dry-run] promote CHANGELOG [Unreleased] -> [$VERSION] - $(date +%Y-%m-%d)"
+    [ "$RC" = 1 ] || echo "[dry-run] promote CHANGELOG [Unreleased] -> [$VERSION] - $(date +%Y-%m-%d)"
 else
     awk -v old="$CURRENT_VERSION" -v new="$VERSION" '
         !done && $0 == "version = \"" old "\"" { $0 = "version = \"" new "\""; done=1 }
@@ -141,12 +148,14 @@ else
     # Never cargo generate-lockfile: it re-resolves everything from scratch.
     (cd "$REPO_ROOT/nym-vpn-core" && cargo update --workspace)
 
-    TODAY="$(date +%Y-%m-%d)"
-    awk -v ver="$VERSION" -v date="$TODAY" '
-        { print }
-        /^## \[Unreleased\]/ && !done { print ""; print "## [" ver "] - " date; done=1 }
-    ' "$CHANGELOG" > "$CHANGELOG.tmp" && mv "$CHANGELOG.tmp" "$CHANGELOG"
-    grep -q "^## \[$VERSION\]" "$CHANGELOG" || fail "changelog promotion failed"
+    if [ "$RC" = 0 ]; then
+        TODAY="$(date +%Y-%m-%d)"
+        awk -v ver="$VERSION" -v date="$TODAY" '
+            { print }
+            /^## \[Unreleased\]/ && !done { print ""; print "## [" ver "] - " date; done=1 }
+        ' "$CHANGELOG" > "$CHANGELOG.tmp" && mv "$CHANGELOG.tmp" "$CHANGELOG"
+        grep -q "^## \[$VERSION\]" "$CHANGELOG" || fail "changelog promotion failed"
+    fi
 fi
 
 run git add "$CARGO_TOML" "$REPO_ROOT/nym-vpn-core/Cargo.lock" "$CHANGELOG"
@@ -157,7 +166,7 @@ echo "=== Ship ==="
 
 run git push origin develop
 # Plain (non-force) push: succeeds only as a fast-forward, enforcing the invariant.
-run git push origin develop:openwrt
+[ "$RC" = 1 ] || run git push origin develop:openwrt
 run git tag -a "$TAG" -m "$TAG"
 run git push origin "$TAG"
 
