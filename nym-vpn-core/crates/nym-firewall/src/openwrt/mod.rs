@@ -533,7 +533,7 @@ mod e2e_tests {
         assert!(v4.contains("-m mark --mark 0x14e -j ACCEPT"));
         assert!(nft.contains("meta skuid 0 ip daddr 198.41.192.167 udp dport 7844 accept"));
         assert!(nft.contains("type filter hook prerouting priority mangle - 10"));
-        assert!(nft.contains("type filter hook output priority mangle - 10"));
+        assert!(nft.contains("type route hook output priority mangle - 10"));
         let pre_chain = nft
             .split("chain mangle_prerouting")
             .nth(1)

@@ -60,12 +60,13 @@ then the state's own rules are appended in this order:
  7. Allow peer endpoints (the gateways)
  8. Allow other allowed endpoints (API, etc.)
  9. Allow DNS to the VPN's DNS servers
-10. Allow traffic into the tunnel interface; CVE-2019-14899 drop in INPUT (Connected, LAN on)
+10. Allow traffic into the tunnel interface; CVE-2019-14899 drop in INPUT
 11. Accept the inbound-exemption mark (INPUT/OUTPUT, only if exemptions exist)
 12. DNS escape hatch (rate-limited)
 13. Block DNS port 53 (reject)
 14. NTP escape hatch (rate-limited)
-15. LAN destinations, if enabled: accept in OUTPUT, return in FORWARD
+15. LAN destinations: accept in OUTPUT, return in FORWARD; with the LAN blocked, only the
+    router's replies in OUTPUT
 16. Final reject (catch-all)
 ```
 
@@ -308,8 +309,10 @@ a LAN host.
 **2. Restore the mark onto reply packets.** Both `mangle_prerouting` (forwarded LAN replies) and
 `mangle_output` (router-originated replies) start with
 `ct mark and 0x1ff == 0x14e meta mark set ct mark and 0x1ff`, copying those bits onto the packet
-mark that routing rule lookup uses. For locally generated packets the mangle hook triggers a
-route reevaluation after the mark changes.
+mark that routing rule lookup uses. A locally generated packet has its route before it reaches
+the output hook, so `mangle_output` is a `type route` chain: the kernel looks the route up again
+when the mark changes. In a `type filter` chain it does not, and the reply stays in the tunnel.
+iptables' mangle OUTPUT (fw3) looks it up again by itself.
 
 The conntrack mark is a field shared with other software, so every rule here goes through the
 mask. GL.iNet firmware, for one, sets `0x10000` on forwarded connections; compared against the

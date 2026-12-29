@@ -124,6 +124,7 @@ pub(crate) fn compile_with(policy: &FirewallPolicy, uplink: &Uplink<'_>) -> Rule
             if let Some(tunnel) = tunnel {
                 for m in tunnel.inner_metadatas() {
                     allow_tunnel(&mut rs, &m.interface);
+                    cve_2019_14899_protection(&mut rs, m);
                 }
             }
             exemption_filter_accepts(&mut rs, inbound_exemptions);
@@ -132,9 +133,7 @@ pub(crate) fn compile_with(policy: &FirewallPolicy, uplink: &Uplink<'_>) -> Rule
             block_dns(&mut rs);
             ntp_escape_hatch(&mut rs);
             probe_escape_hatch(&mut rs);
-            if *allow_lan {
-                allow_lan_traffic(&mut rs);
-            }
+            lan_rules(&mut rs, *allow_lan);
             exemption_mangle(&mut rs, inbound_exemptions, uplink.wan_devices);
         }
 
@@ -182,17 +181,13 @@ pub(crate) fn compile_with(policy: &FirewallPolicy, uplink: &Uplink<'_>) -> Rule
             // clients' DNS is routed into it.
             for m in tunnel.inner_metadatas().into_iter().chain(side_tunnel) {
                 allow_tunnel(&mut rs, &m.interface);
-                if *allow_lan {
-                    cve_2019_14899_protection(&mut rs, m);
-                }
+                cve_2019_14899_protection(&mut rs, m);
             }
             exemption_filter_accepts(&mut rs, inbound_exemptions);
             block_dns(&mut rs);
             // Gateway probes go out the WAN even while connected.
             probe_escape_hatch(&mut rs);
-            if *allow_lan {
-                allow_lan_traffic(&mut rs);
-            }
+            lan_rules(&mut rs, *allow_lan);
             exemption_mangle(&mut rs, inbound_exemptions, uplink.wan_devices);
         }
 
@@ -213,9 +208,7 @@ pub(crate) fn compile_with(policy: &FirewallPolicy, uplink: &Uplink<'_>) -> Rule
             block_dns(&mut rs);
             ntp_escape_hatch(&mut rs);
             probe_escape_hatch(&mut rs);
-            if *allow_lan {
-                allow_lan_traffic(&mut rs);
-            }
+            lan_rules(&mut rs, *allow_lan);
         }
     }
 
@@ -627,6 +620,29 @@ fn probe_escape_hatch(rs: &mut RuleSet) {
     );
 }
 
+fn lan_rules(rs: &mut RuleSet, allow_lan: bool) {
+    if allow_lan {
+        allow_lan_traffic(rs);
+    } else {
+        allow_lan_replies(rs);
+    }
+}
+
+/// With the LAN blocked, the router still answers it: without this the final
+/// reject takes down SSH, LuCI and dnsmasq for the clients the router serves,
+/// and only a power cycle gets the owner back in. Replies only, to the same
+/// destinations `allow_lan_traffic` opens.
+fn allow_lan_replies(rs: &mut RuleSet) {
+    let nets = LAN_NETS_V4
+        .iter()
+        .map(|net| (Family::V4, net))
+        .chain(LAN_NETS_V6.iter().map(|net| (Family::V6, net)));
+    for (family, net) in nets {
+        let n: IpNetwork = net.parse().expect("static LAN_NETS entry is valid");
+        rs.filter.output.push(Rule::accept(family).daddr(n).ct_reply());
+    }
+}
+
 /// Forward returns rather than accepts: "private destination" is not "LAN",
 /// so whether a guest reaches the LAN, or a LAN client the upstream network,
 /// stays the zones' forwarding decision.
@@ -793,42 +809,24 @@ mod tests {
         }
     }
 
+    /// The router answers its LAN even with the LAN blocked, so a probe of the
+    /// tunnel address is dropped whenever there is one.
     #[test]
-    fn cve_2019_14899_protection_applied_only_in_connected_with_lan() {
-        let policy = FirewallPolicy::Connected {
-            peer_endpoints: vec![],
-            tunnel: tunnel_iface("wg0", [10, 64, 0, 2]),
-            side_tunnel: None,
-            allow_lan: true,
-            dns_config: dns_config(&[], &[]),
-            allowed_endpoints: vec![],
-            inbound_exemptions: vec![],
-        };
-        let rs = compile(&policy);
-        let has_cve = rs.filter.input.rules.iter().any(|r| {
-            r.matches.iif_not.as_deref() == Some("wg0")
-                && matches!(r.matches.daddr, Some(AddrMatch::Ip(_)))
-                && r.verdict == Verdict::Drop
-        });
-        assert!(has_cve, "CVE-2019-14899 drop rule missing in Connected+LAN");
-
-        let policy = FirewallPolicy::Connected {
-            peer_endpoints: vec![],
-            tunnel: tunnel_iface("wg0", [10, 64, 0, 2]),
-            side_tunnel: None,
-            allow_lan: false,
-            dns_config: dns_config(&[], &[]),
-            allowed_endpoints: vec![],
-            inbound_exemptions: vec![],
-        };
-        let rs = compile(&policy);
-        let has_cve = rs
-            .filter
-            .input
-            .rules
-            .iter()
-            .any(|r| r.matches.iif_not.is_some() && r.verdict == Verdict::Drop);
-        assert!(!has_cve, "CVE rule should be absent without allow_lan");
+    fn every_policy_with_a_tunnel_has_cve_2019_14899_protection() {
+        for (name, policy) in every_policy() {
+            let has_tunnel = matches!(
+                policy,
+                FirewallPolicy::Connected { .. }
+                    | FirewallPolicy::Connecting { tunnel: Some(_), .. }
+            );
+            let rs = compile_with(&policy, &uplink(&multi_wan(), None));
+            let has_drop = rs.filter.input.rules.iter().any(|r| {
+                r.matches.iif_not.as_deref() == Some("nym0")
+                    && matches!(r.matches.daddr, Some(AddrMatch::Ip(_)))
+                    && r.verdict == Verdict::Drop
+            });
+            assert_eq!(has_drop, has_tunnel, "{name}");
+        }
     }
 
     #[test]
@@ -1757,6 +1755,36 @@ mod tests {
             }
         }
         out
+    }
+
+    /// `lan set block` used to reject the router's own answers to its LAN:
+    /// SSH, LuCI and DNS were gone until a power cycle.
+    #[test]
+    fn blocked_lan_still_gets_replies_from_the_router_and_nothing_else() {
+        for (name, policy) in every_policy() {
+            let allow_lan = match &policy {
+                FirewallPolicy::Connecting { allow_lan, .. }
+                | FirewallPolicy::Connected { allow_lan, .. }
+                | FirewallPolicy::Blocked { allow_lan, .. } => *allow_lan,
+            };
+            let rs = compile_with(&policy, &uplink(&multi_wan(), None));
+            let is_lan_net = |r: &&Rule| match r.matches.daddr {
+                Some(AddrMatch::Net(net)) => LAN_NETS_V4
+                    .iter()
+                    .chain(LAN_NETS_V6)
+                    .any(|lan| lan.parse::<IpNetwork>().unwrap() == net),
+                _ => false,
+            };
+            let output: Vec<&Rule> = rs.filter.output.rules.iter().filter(is_lan_net).collect();
+            assert_eq!(output.len(), LAN_NETS_V4.len() + LAN_NETS_V6.len(), "{name}");
+            for rule in output {
+                assert_eq!(rule.verdict, Verdict::Accept, "{name}");
+                let expected = if allow_lan { None } else { Some(CtState::Reply) };
+                assert_eq!(rule.matches.ct_state, expected, "{name}: {rule:?}");
+            }
+            let forwards_lan = rs.filter.forward.rules.iter().any(|r| is_lan_net(&r));
+            assert_eq!(forwards_lan, allow_lan, "{name}");
+        }
     }
 
     /// On fw3 an INPUT accept of ours is final and skips the zone rejects:

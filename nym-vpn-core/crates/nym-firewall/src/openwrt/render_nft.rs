@@ -67,10 +67,15 @@ fn render_mangle_chain(out: &mut String, chain_name: &str, hook: &str, chain: &C
         hook == "output" || chain.rules.iter().all(|r| r.matches.skuid.is_none()),
         "skuid match emitted on non-output hook {hook}"
     );
+    // The router picks a local packet's route before the output hook, and only
+    // a `route` chain looks it up again when the mark changes. As a `filter`
+    // chain it left the replies of an exempt service on the router in the
+    // tunnel. iptables' mangle OUTPUT does this by itself.
+    let chain_type = if hook == "output" { "route" } else { "filter" };
     writeln!(out, "    chain {chain_name} {{").unwrap();
     writeln!(
         out,
-        "        type filter hook {hook} priority mangle {sign} {abs};",
+        "        type {chain_type} hook {hook} priority mangle {sign} {abs};",
         sign = if MANGLE_PRIORITY_OFFSET < 0 { "-" } else { "+" },
         abs = MANGLE_PRIORITY_OFFSET.unsigned_abs(),
     )
@@ -111,6 +116,9 @@ fn render_rule(rule: &Rule) -> String {
     if let Some(ct) = m.ct_state {
         match ct {
             CtState::New => parts.push("ct state new".into()),
+            CtState::Reply => {
+                parts.push("ct state established,related ct direction reply".into());
+            }
         }
     }
     if let Some(mark) = m.mark {
@@ -330,6 +338,16 @@ mod tests {
     }
 
     #[test]
+    fn renders_lan_reply_accept() {
+        let lan: ipnetwork::IpNetwork = "192.168.0.0/16".parse().unwrap();
+        let rule = Rule::accept(Family::V4).daddr(lan).ct_reply();
+        assert_eq!(
+            render_rule(&rule),
+            "ct state established,related ct direction reply ip daddr 192.168.0.0/16 accept"
+        );
+    }
+
+    #[test]
     fn renders_restore_of_the_masked_ct_mark() {
         let rule = Rule::restore_mark(Family::Inet, EXEMPT);
         assert_eq!(
@@ -406,7 +424,7 @@ mod tests {
         assert!(script.contains("chain mangle_prerouting"));
         assert!(script.contains("chain mangle_output"));
         assert!(script.contains("type filter hook prerouting priority mangle - 10"));
-        assert!(script.contains("type filter hook output priority mangle - 10"));
+        assert!(script.contains("type route hook output priority mangle - 10"));
         assert!(script.contains("meta mark set ct mark and 0x1ff"));
         assert!(script.contains(
             "iifname \"wan\" ct state new tcp dport 443 ct mark set ct mark and 0xfffffe00 or 0x14e"

@@ -38,9 +38,10 @@ Columns:
 
 Three policies exist (`policy.rs:compile`): **Blocked** (idle and error states: loopback,
 DHCP, ND, mwan3 pings, cached API endpoints and the daemon's resolvers root-scoped, rate-limited
-root-scoped DNS and NTP hatches, the mark-scoped probe hatch, LAN if allowed, then reject),
-**Connecting** (Blocked plus the peer endpoints and the tunnel interface once it exists) and
-**Connected** (Connecting minus the DNS/NTP hatches, plus tunnel DNS and the CVE-2019-14899 drop).
+root-scoped DNS and NTP hatches, the mark-scoped probe hatch, LAN if allowed and otherwise only
+replies to it, then reject),
+**Connecting** (Blocked plus the peer endpoints, and the tunnel interface with its CVE-2019-14899
+drop once it exists) and **Connected** (Connecting minus the DNS/NTP hatches, plus tunnel DNS).
 INPUT carries only loopback, the CVE-2019-14899 drops and the inbound-exemption accept, and FORWARD
 returns everything arriving on a WAN zone device or the tunnel to the zones before any accept,
 except what would leave through a WAN device, which it rejects
@@ -59,7 +60,7 @@ is left to fw3/fw4 (management is never ours to break).
 | Error state | Blocked re-applied on entry; if that apply fails the previous policy (or the boot block) stays | as Blocked | as Blocked | as Blocked | as Blocked | `states/error_state.rs:enter` → `apply_killswitch_policy`; failure only logged | settings change re-applies; `stop` opens | harness `33-killswitch-error`; **unverified** for the apply-fails branch |
 | Offline (no WAN) | Blocked-shaped policy with `allow_lan` | as Blocked | as Blocked | as Blocked | as Blocked | `states/offline_state.rs:set_firewall_policy` | WAN returns → reconnect (Always On re-connects on the route event; without it the tunnel stays down) | **unverified** by capture (the WAN-flap scenario observed the reconnect only) |
 | Exemptions configured | unchanged: only *replies* to marked inbound flows leave via the WAN | unchanged plus marked replies | unchanged | v4 and v6 restores share the `ct mark` scoping | unchanged | `policy.rs:exemption_mangle_rules` (restores scoped to `ct mark 0x14e`; one set rule per WAN zone device), `exemption_filter_accepts`, `bypass_mark_forward_accept` | n/a | unit:`exemption_mangle_restores_meta_mark_after_set`, `exemptions_emit_filter_mark_accepts_before_final_reject`, `unmarked_lan_to_wan_still_rejected_with_bypass_accept`; device (fw3 21.02: connmark fixes reproduced and verified, commits d33383d76, 15c93b7d4, 0e6ff520c); **unverified** by capture that an exempt service cannot originate outbound |
-| `allow_lan` off | unchanged | LAN-to-LAN through the router rejected too | unchanged | unchanged | **INPUT untouched**, so LAN SSH/LuCI keep working (`policy.rs:final_reject` never touches INPUT) | `policy.rs:allow_lan_traffic` skipped | turn `allow_lan` on | unit (policy compiles without LAN accepts); **unverified** on device |
+| `allow_lan` off | unchanged | LAN-to-LAN through the router rejected too | unchanged | unchanged | INPUT untouched and the router's replies to LAN addresses accepted, so LAN SSH, LuCI and DNS keep working; the router opens no connections to the LAN | `policy.rs:allow_lan_replies` in place of `allow_lan_traffic` | turn `allow_lan` on | unit:`blocked_lan_still_gets_replies_from_the_router_and_nothing_else`; the rendered rules in network namespaces (nft and iptables-nft, 2026-12-29); **unverified** on device |
 | Legacy split tunnel on | **not protected** by design: effective kill-switch is off | not protected | not protected | n/a | normal | `config_manager.rs:519`; boot guard `nym_boot_block_wanted` returns 1 | n/a | unit (guard text-scan); device (mock run of the guard, 2026-09-07) |
 | Kill-switch toggled off at runtime | **not protected** by design; `reset_policy` opens, boot table removed | same | same | n/a | normal | `apply_killswitch_policy` else-branch; fw4 `reset` / fw3 `reset` | n/a | harness `30-killswitch-disconnected` (KS off leg); **unverified** by capture of the toggle instant |
 | Kill-switch toggled on at runtime | Blocked applied immediately in idle states; Connecting/Connected re-applied via settings diff | as row above | as row above | as row above | as row above | `states/*:killswitch_changed()` → `set_firewall_policy` / `apply_killswitch_policy` | n/a | unit (state diff tests in `tunnel_state_machine/mod.rs`); device (toggle observed, no capture) |
