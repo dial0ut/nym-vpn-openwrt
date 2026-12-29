@@ -117,7 +117,10 @@ fn render_rule(rule: &Rule) -> String {
         parts.push(format!("meta mark {mark:#x}"));
     }
     if let Some(ct_mark) = m.ct_mark {
-        parts.push(format!("ct mark {ct_mark:#x}"));
+        parts.push(format!(
+            "ct mark and {:#x} == {:#x}",
+            ct_mark.mask, ct_mark.value
+        ));
     }
     if let Some(uid) = m.skuid {
         parts.push(format!("meta skuid {uid}"));
@@ -172,8 +175,12 @@ fn render_rule(rule: &Rule) -> String {
         Verdict::Return => "return".into(),
         Verdict::Drop => "drop".into(),
         Verdict::Reject => "reject".into(),
-        Verdict::SetCtMark(n) => format!("ct mark set {n:#x}"),
-        Verdict::RestoreMark => "meta mark set ct mark".into(),
+        Verdict::SetCtMark(mark) => format!(
+            "ct mark set ct mark and {:#x} or {:#x}",
+            !mark.mask,
+            mark.value
+        ),
+        Verdict::RestoreMark { mask } => format!("meta mark set ct mark and {mask:#x}"),
     };
     parts.push(verdict);
     parts.join(" ")
@@ -306,29 +313,29 @@ mod tests {
         );
     }
 
+    const EXEMPT: MaskedMark = MaskedMark::new(0x14e, 0x1ff);
+
     #[test]
     fn renders_set_ct_mark_on_new_inbound() {
-        let rule = Rule::set_ct_mark(Family::Inet, 0x14e)
+        let rule = Rule::set_ct_mark(Family::Inet, EXEMPT)
             .iif("wan")
             .proto(Proto::Tcp)
             .dport(443)
             .ct_new();
         assert_eq!(
             render_rule(&rule),
-            "iifname \"wan\" ct state new tcp dport 443 ct mark set 0x14e"
+            "iifname \"wan\" ct state new tcp dport 443 \
+             ct mark set ct mark and 0xfffffe00 or 0x14e"
         );
     }
 
     #[test]
-    fn renders_restore_mark() {
-        let rule = Rule::restore_mark(Family::Inet);
-        assert_eq!(render_rule(&rule), "meta mark set ct mark");
-    }
-
-    #[test]
-    fn renders_ct_mark_scoped_restore() {
-        let rule = Rule::restore_mark(Family::Inet).ct_mark_eq(0x14e);
-        assert_eq!(render_rule(&rule), "ct mark 0x14e meta mark set ct mark");
+    fn renders_restore_of_the_masked_ct_mark() {
+        let rule = Rule::restore_mark(Family::Inet, EXEMPT);
+        assert_eq!(
+            render_rule(&rule),
+            "ct mark and 0x1ff == 0x14e meta mark set ct mark and 0x1ff"
+        );
     }
 
     #[test]
@@ -384,15 +391,15 @@ mod tests {
     #[test]
     fn render_emits_mangle_chains_when_non_empty() {
         let mut rs = RuleSet::default();
-        rs.mangle.prerouting.push(Rule::restore_mark(Family::Inet));
+        rs.mangle.prerouting.push(Rule::restore_mark(Family::Inet, EXEMPT));
         rs.mangle.prerouting.push(
-            Rule::set_ct_mark(Family::Inet, 0x14e)
+            Rule::set_ct_mark(Family::Inet, EXEMPT)
                 .iif("wan")
                 .proto(Proto::Tcp)
                 .dport(443)
                 .ct_new(),
         );
-        rs.mangle.output.push(Rule::restore_mark(Family::Inet));
+        rs.mangle.output.push(Rule::restore_mark(Family::Inet, EXEMPT));
         rs.filter.output.push(Rule::reject(Family::Inet));
         rs.filter.forward.push(Rule::reject(Family::Inet));
         let script = render(&rs);
@@ -400,8 +407,10 @@ mod tests {
         assert!(script.contains("chain mangle_output"));
         assert!(script.contains("type filter hook prerouting priority mangle - 10"));
         assert!(script.contains("type filter hook output priority mangle - 10"));
-        assert!(script.contains("meta mark set ct mark"));
-        assert!(script.contains("iifname \"wan\" ct state new tcp dport 443 ct mark set 0x14e"));
+        assert!(script.contains("meta mark set ct mark and 0x1ff"));
+        assert!(script.contains(
+            "iifname \"wan\" ct state new tcp dport 443 ct mark set ct mark and 0xfffffe00 or 0x14e"
+        ));
     }
 
     #[test]

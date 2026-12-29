@@ -375,10 +375,7 @@ fn exemption_mangle_rules(
     exemptions: &[InboundExemption],
     wan_devices: &[String],
 ) {
-    // Scoped to the exempt ct mark: an unconditioned `meta mark set ct mark`
-    // overwrites the daemon's socket fwmark (0x14d) with zero on its own
-    // flows and reroutes its probes off the VPN policy routes.
-    let restore = || Rule::restore_mark(Family::Inet).ct_mark_eq(common::EXEMPT_FWMARK);
+    let restore = || Rule::restore_mark(Family::Inet, common::EXEMPT_CT_MARK);
 
     rs.mangle.prerouting.push(restore());
     for wan in wan_devices {
@@ -388,7 +385,7 @@ fn exemption_mangle_rules(
                 TransportProtocol::Udp => Proto::Udp,
             };
             rs.mangle.prerouting.push(
-                Rule::set_ct_mark(Family::Inet, common::EXEMPT_FWMARK)
+                Rule::set_ct_mark(Family::Inet, common::EXEMPT_CT_MARK)
                     .iif(wan.as_str())
                     .proto(proto)
                     .dport(ex.dport)
@@ -918,11 +915,11 @@ mod tests {
             .expect("set rules present");
         let first_restore = pre
             .iter()
-            .position(|r| matches!(r.verdict, Verdict::RestoreMark))
+            .position(|r| matches!(r.verdict, Verdict::RestoreMark { .. }))
             .expect("restore present");
         let last_restore = pre
             .iter()
-            .rposition(|r| matches!(r.verdict, Verdict::RestoreMark))
+            .rposition(|r| matches!(r.verdict, Verdict::RestoreMark { .. }))
             .expect("restore present");
         assert!(first_restore < first_set);
         assert!(last_restore > last_set);
@@ -931,21 +928,43 @@ mod tests {
                 .output
                 .rules
                 .iter()
-                .any(|r| matches!(r.verdict, Verdict::RestoreMark))
+                .any(|r| matches!(r.verdict, Verdict::RestoreMark { .. }))
         );
-        for chain in [&rs.mangle.prerouting, &rs.mangle.output] {
-            for rule in chain
-                .rules
-                .iter()
-                .filter(|r| matches!(r.verdict, Verdict::RestoreMark))
-            {
-                assert_eq!(
-                    rule.matches.ct_mark,
-                    Some(common::EXEMPT_FWMARK),
-                    "unscoped mark restore: {rule:?}"
-                );
+    }
+
+    /// GL.iNet firmware adds `0x10000` to the conntrack mark of forwarded
+    /// connections. Every exemption rule has to keep working on such a mark.
+    #[test]
+    fn exemption_mangle_reads_and_writes_only_its_own_ct_mark_bits() {
+        let mut rs = RuleSet::default();
+        let exemptions = vec![InboundExemption::new(TransportProtocol::Tcp, 443)];
+        exemption_mangle_rules(&mut rs, &exemptions, &["pppoe-wan".to_string()]);
+
+        let rules: Vec<&Rule> = rs
+            .mangle
+            .prerouting
+            .rules
+            .iter()
+            .chain(&rs.mangle.output.rules)
+            .collect();
+        assert_eq!(rules.len(), 4, "restore, set, restore; and the output restore");
+        for rule in rules {
+            match rule.verdict {
+                Verdict::SetCtMark(mark) => assert_eq!(mark, common::EXEMPT_CT_MARK),
+                Verdict::RestoreMark { mask } => {
+                    assert_eq!(mask, common::CT_MARK_MASK);
+                    assert_eq!(rule.matches.ct_mark, Some(common::EXEMPT_CT_MARK));
+                }
+                other => panic!("unexpected verdict in a mangle chain: {other:?}"),
             }
         }
+
+        // The mark on the forwarded connections of the router it failed on.
+        let gl_marked: u32 = 0x1014e;
+        assert_eq!(
+            gl_marked & common::EXEMPT_CT_MARK.mask,
+            common::EXEMPT_CT_MARK.value
+        );
     }
 
     #[test]
@@ -1677,7 +1696,10 @@ mod tests {
         }
         let nft = super::super::render_nft::render(&rs);
         assert!(
-            nft.contains("iifname \"pppoe-wanb\" ct state new tcp dport 443 ct mark set 0x14e"),
+            nft.contains(
+                "iifname \"pppoe-wanb\" ct state new tcp dport 443 \
+                 ct mark set ct mark and 0xfffffe00 or 0x14e"
+            ),
             "{nft}"
         );
 

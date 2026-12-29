@@ -25,10 +25,30 @@ pub enum Verdict {
     Return,
     Drop,
     Reject,
-    /// Non-terminal `ct mark set`.
-    SetCtMark(u32),
-    /// Non-terminal `meta mark set ct mark`, for `ip rule fwmark` routing.
-    RestoreMark,
+    /// Non-terminal: writes the value into its bits of the conntrack mark
+    /// and leaves the other bits as they are.
+    SetCtMark(MaskedMark),
+    /// Non-terminal: the packet mark becomes the masked bits of the
+    /// conntrack mark, for `ip rule fwmark` routing. The whole packet mark is
+    /// written, because the `ip rule` and the filter accepts compare all of it.
+    RestoreMark { mask: u32 },
+}
+
+/// A value in the bits of the conntrack mark that are ours. The field is
+/// shared: other software keeps its own bits in it (GL.iNet firmware sets
+/// `0x10000` on forwarded connections), so our rules read and write only
+/// the masked bits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MaskedMark {
+    pub value: u32,
+    pub mask: u32,
+}
+
+impl MaskedMark {
+    pub const fn new(value: u32, mask: u32) -> Self {
+        assert!(value & !mask == 0, "mark value has bits outside its mask");
+        Self { value, mask }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,8 +117,9 @@ pub struct Match {
     pub rate_limit: Option<RateLimit>,
     /// Packet (meta) mark.
     pub mark: Option<u32>,
-    /// Conntrack mark; `-m connmark` ships in iptables-mod-conntrack-extra.
-    pub ct_mark: Option<u32>,
+    /// Conntrack mark, compared within the mask; `-m connmark` ships in
+    /// iptables-mod-conntrack-extra.
+    pub ct_mark: Option<MaskedMark>,
     /// Owning socket uid. OUTPUT only: iptables rejects it on other chains.
     pub skuid: Option<u32>,
 }
@@ -168,20 +189,21 @@ impl Rule {
         self.matches.mark = Some(mark);
         self
     }
-    pub fn ct_mark_eq(mut self, mark: u32) -> Self {
-        self.matches.ct_mark = Some(mark);
-        self
-    }
     /// OUTPUT only; see [`Match::skuid`].
     pub fn skuid(mut self, uid: u32) -> Self {
         self.matches.skuid = Some(uid);
         self
     }
-    pub fn set_ct_mark(family: Family, mark: u32) -> Self {
+    pub fn set_ct_mark(family: Family, mark: MaskedMark) -> Self {
         Self::new(family, Verdict::SetCtMark(mark))
     }
-    pub fn restore_mark(family: Family) -> Self {
-        Self::new(family, Verdict::RestoreMark)
+    /// Only for flows that carry `mark`. An unscoped restore writes zero
+    /// over the daemon's socket fwmark (`0x14d`) on its own flows and
+    /// reroutes its probes off the VPN policy routes.
+    pub fn restore_mark(family: Family, mark: MaskedMark) -> Self {
+        let mut rule = Self::new(family, Verdict::RestoreMark { mask: mark.mask });
+        rule.matches.ct_mark = Some(mark);
+        rule
     }
     /// Sets the protocol too: iptables-restore rejects `--icmp-type`
     /// without `-p icmp` on the same line.
@@ -308,13 +330,22 @@ mod tests {
     #[test]
     fn without_mangle_rules_strips_only_mangle() {
         let mut rs = RuleSet::default();
-        rs.mangle.prerouting.push(Rule::restore_mark(Family::Inet));
-        rs.mangle.output.push(Rule::restore_mark(Family::Inet));
+        let mark = MaskedMark::new(0x14e, 0x1ff);
+        rs.mangle.prerouting.push(Rule::restore_mark(Family::Inet, mark));
+        rs.mangle.output.push(Rule::restore_mark(Family::Inet, mark));
         rs.filter.input.push(Rule::accept(Family::Inet).mark_eq(0x14e));
 
         let stripped = rs.without_mangle_rules();
         assert!(stripped.mangle.is_empty());
         assert_eq!(stripped.filter, rs.filter);
+    }
+
+    #[test]
+    fn restore_mark_is_scoped_to_the_mark_it_restores() {
+        let mark = MaskedMark::new(0x14e, 0x1ff);
+        let rule = Rule::restore_mark(Family::Inet, mark);
+        assert_eq!(rule.matches.ct_mark, Some(mark));
+        assert_eq!(rule.verdict, Verdict::RestoreMark { mask: 0x1ff });
     }
 
     #[test]

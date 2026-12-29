@@ -300,14 +300,20 @@ An inbound exemption adds a per-`{proto, port}` reply path around the tunnel, in
 
 **1. Mark on inbound, in mangle PREROUTING.** The `mangle_prerouting` chain in table `inet nym`
 hooks at priority `mangle - 10` (= -160), ahead of OpenWrt's DNAT at `dstnat` priority -100. It
-matches `iifname "<wan>" ct state new <proto> dport <X>` and sets `ct mark = 0x14e`. Running
-before DNAT is what makes the mark stick to the connection even when the destination gets
-rewritten to a LAN host.
+matches `iifname "<wan>" ct state new <proto> dport <X>` and writes `0x14e` into the low nine
+bits of the conntrack mark (mask `0x1ff`, the bits the daemon's marks occupy). Running before
+DNAT is what makes the mark stick to the connection even when the destination gets rewritten to
+a LAN host.
 
 **2. Restore the mark onto reply packets.** Both `mangle_prerouting` (forwarded LAN replies) and
-`mangle_output` (router-originated replies) start with `meta mark set ct mark`, copying the
-conntrack mark onto the packet mark that routing rule lookup uses. For locally generated packets
-the mangle hook triggers a route reevaluation after the mark changes.
+`mangle_output` (router-originated replies) start with
+`ct mark and 0x1ff == 0x14e meta mark set ct mark and 0x1ff`, copying those bits onto the packet
+mark that routing rule lookup uses. For locally generated packets the mangle hook triggers a
+route reevaluation after the mark changes.
+
+The conntrack mark is a field shared with other software, so every rule here goes through the
+mask. GL.iNet firmware, for one, sets `0x10000` on forwarded connections; compared against the
+whole mark, an exempt connection stopped matching there and its replies went into the tunnel.
 
 **3. Route marked packets around the tunnel.** `ip rule fwmark 0x14e lookup main` at priority 90
 sits ahead of the suppress rule (100) and the tunnel rule (200), so marked replies resolve against

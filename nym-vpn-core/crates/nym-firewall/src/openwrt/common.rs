@@ -7,6 +7,7 @@ use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use super::rules::MaskedMark;
 use super::{Error, Result};
 
 /// Root-only runtime state shared with the includes, init script and package
@@ -99,6 +100,16 @@ pub const NYM_ZONE: &str = "nym";
 /// Inbound-exemption reply mark (distinct from the tunnel fwmark `0x14d`),
 /// carried in `ct mark` and restored so replies route via the real WAN.
 pub const EXEMPT_FWMARK: u32 = 0x14e;
+
+/// The conntrack-mark bits the daemon's marks (`0x14d` to `0x14f`) occupy.
+/// The rest belongs to other software.
+pub const CT_MARK_MASK: u32 = 0x1ff;
+
+/// [`EXEMPT_FWMARK`] as the exemption rules set and match it in `ct mark`.
+/// Compared against the whole mark, an exempt flow stopped matching once
+/// GL.iNet firmware had added its own bit, and its replies went into the
+/// tunnel.
+pub const EXEMPT_CT_MARK: MaskedMark = MaskedMark::new(EXEMPT_FWMARK, CT_MARK_MASK);
 
 /// How long a system probe's answer is reused. A connect applies its policy
 /// about six times within seconds and each compile asks for the uplink; one

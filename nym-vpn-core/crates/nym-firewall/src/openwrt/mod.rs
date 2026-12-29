@@ -540,7 +540,7 @@ mod e2e_tests {
             .and_then(|s| s.split('}').next())
             .unwrap_or("");
         let restore_pos = pre_chain.find("meta mark set ct mark").unwrap();
-        let set_pos = pre_chain.find("ct mark set 0x14e").unwrap();
+        let set_pos = pre_chain.find("ct mark set ct mark and 0xfffffe00 or 0x14e").unwrap();
         assert!(restore_pos < set_pos, "restore must come before set in mangle_prerouting");
     }
 
