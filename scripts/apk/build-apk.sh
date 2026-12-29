@@ -25,12 +25,15 @@ mkdir -p "$OUTPUT_DIR"
 OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd)"
 # shellcheck source=../pkg-depends.sh
 source "$REPO_ROOT/scripts/pkg-depends.sh"
+# shellcheck source=../pkg-version.sh
+source "$REPO_ROOT/scripts/pkg-version.sh"
 # shellcheck source=../versions.sh
 source "$REPO_ROOT/scripts/versions.sh"
 
 echo "=== Validating inputs ==="
 
 PKG_DEPENDS=$(nym_pkg_depends "$OPENWRT_ARCH" apk)
+PKG_VERSION=$(nym_pkg_version "$VERSION" apk)
 
 if [ ! -f "$BINARY_DIR/nym-vpnd" ]; then
     echo "Error: nym-vpnd not found in $BINARY_DIR"
@@ -199,7 +202,7 @@ OUTPUT_FILE="$OUTPUT_DIR/nym-vpn_${VERSION}_${OPENWRT_ARCH}.apk"
 
 MKPKG_INFO_ARGS=(
     -I "name:nym-vpn"
-    -I "version:${VERSION}-r0"
+    -I "version:${PKG_VERSION}"
     -I "description:NymVPN for OpenWrt - Privacy VPN using the Nym mixnet"
     -I "url:https://github.com/dial0ut/nym-vpn-openwrt"
     -I "arch:${OPENWRT_ARCH}"

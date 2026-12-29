@@ -30,10 +30,13 @@ mkdir -p "$OUTPUT_DIR"
 OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd)"
 # shellcheck source=../pkg-depends.sh
 source "$REPO_ROOT/scripts/pkg-depends.sh"
+# shellcheck source=../pkg-version.sh
+source "$REPO_ROOT/scripts/pkg-version.sh"
 
 echo "=== Validating inputs ==="
 
 PKG_DEPENDS=$(nym_pkg_depends "$OPENWRT_ARCH" opkg)
+PKG_VERSION=$(nym_pkg_version "$VERSION" opkg)
 
 if [ ! -f "$BINARY_DIR/nym-vpnd" ]; then
     echo "Error: nym-vpnd not found in $BINARY_DIR"
@@ -161,7 +164,7 @@ fi
 echo "=== Generating control file ==="
 INSTALLED_SIZE=$(du -sk "$BUILD_DIR/data" | cut -f1)
 
-sed -e "s/{{VERSION}}/$VERSION/" \
+sed -e "s/{{VERSION}}/$PKG_VERSION/" \
     -e "s/{{ARCH}}/$OPENWRT_ARCH/" \
     -e "s/{{SIZE}}/$INSTALLED_SIZE/" \
     -e "s/{{DEPENDS}}/$PKG_DEPENDS/" \

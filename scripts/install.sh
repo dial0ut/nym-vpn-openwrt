@@ -3,12 +3,14 @@
 # Usage: curl -fsSL <url> | sh
 #
 # Environment variables:
-#   NYM_VERSION  - Version to install (default: latest)
+#   NYM_VERSION  - Version to install, from its GitHub release (default: the
+#                  latest release, from the package feed)
 #   NYM_ARCH     - Override architecture detection
 
 set -e
 
 FEED_URL="https://packages.dial0ut.org"
+RELEASES_URL="https://github.com/dial0ut/nym-vpn-openwrt/releases/download"
 
 # Colors (disabled if not tty)
 if [ -t 1 ]; then
@@ -177,6 +179,13 @@ main() {
         apk)  feed_type="apk" ;;
     esac
     local url="${FEED_URL}/${feed_type}/${arch}/${filename}"
+    # The feed holds the latest release only: no older one, no release candidate.
+    if [ -n "$NYM_VERSION" ]; then
+        # OpenWrt's own wget times out on the redirect to GitHub's file host.
+        command -v curl >/dev/null 2>&1 \
+            || die "Installing a specific version needs curl. Install the curl package, then run this again."
+        url="${RELEASES_URL}/v${ver_num}/${filename}"
+    fi
 
     step "Downloading ${filename}..."
     download "$url" "/tmp/${filename}"

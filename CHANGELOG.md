@@ -111,6 +111,9 @@ the GitHub release notes.
   router itself: LuCI, SSH and DNS stopped answering until a power cycle. The
   router now answers its LAN; only traffic between local networks and
   connections the router opens to LAN devices are blocked.
+- `install.sh` with `NYM_VERSION` set could only install the latest version. It
+  now downloads the version you name from its GitHub release, which needs
+  `curl`.
 - After removing and reinstalling the package, LuCI listed the split-tunnel
   entries as active but nothing applied them until the next edit. The service
   now applies the list whenever it starts, which also covers a list restored
