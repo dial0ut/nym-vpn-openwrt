@@ -25,6 +25,8 @@ fi
 
 # shellcheck source=../versions.sh
 source "$(dirname "$0")/../versions.sh"
+# shellcheck source=../pkg-version.sh
+source "$(dirname "$0")/../pkg-version.sh"
 
 FORMAT="$1"
 PACKAGES_DIR="$2"
@@ -183,7 +185,7 @@ generate_apk_feed() {
         # Must match the version given to `apk mkpkg -I version:` in
         # scripts/apk/build-apk.sh — apk rebuilds the filename from the index
         # version verbatim, release suffix included.
-        local canonical="nym-vpn-${ver}-r0.${ext}"
+        local canonical="nym-vpn-$(nym_pkg_version "$ver" apk).${ext}"
         mkdir -p "$PACKAGES_DIR/$arch"
         cp "$pkg" "$PACKAGES_DIR/$arch/$canonical"
         mv "$pkg" "$PACKAGES_DIR/$arch/$filename"
