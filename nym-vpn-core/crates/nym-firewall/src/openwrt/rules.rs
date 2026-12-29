@@ -62,6 +62,9 @@ pub enum Proto {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CtState {
     New,
+    /// An established or related flow, in the direction of the side that did
+    /// not open it.
+    Reply,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -183,6 +186,10 @@ impl Rule {
     }
     pub fn ct_new(mut self) -> Self {
         self.matches.ct_state = Some(CtState::New);
+        self
+    }
+    pub fn ct_reply(mut self) -> Self {
+        self.matches.ct_state = Some(CtState::Reply);
         self
     }
     pub fn mark_eq(mut self, mark: u32) -> Self {

@@ -116,6 +116,9 @@ fn render_rule(rule: &Rule) -> String {
     if let Some(ct) = m.ct_state {
         match ct {
             CtState::New => parts.push("ct state new".into()),
+            CtState::Reply => {
+                parts.push("ct state established,related ct direction reply".into());
+            }
         }
     }
     if let Some(mark) = m.mark {
@@ -331,6 +334,16 @@ mod tests {
             render_rule(&rule),
             "iifname \"wan\" ct state new tcp dport 443 \
              ct mark set ct mark and 0xfffffe00 or 0x14e"
+        );
+    }
+
+    #[test]
+    fn renders_lan_reply_accept() {
+        let lan: ipnetwork::IpNetwork = "192.168.0.0/16".parse().unwrap();
+        let rule = Rule::accept(Family::V4).daddr(lan).ct_reply();
+        assert_eq!(
+            render_rule(&rule),
+            "ct state established,related ct direction reply ip daddr 192.168.0.0/16 accept"
         );
     }
 

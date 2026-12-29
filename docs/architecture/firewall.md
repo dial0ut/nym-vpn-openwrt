@@ -60,12 +60,13 @@ then the state's own rules are appended in this order:
  7. Allow peer endpoints (the gateways)
  8. Allow other allowed endpoints (API, etc.)
  9. Allow DNS to the VPN's DNS servers
-10. Allow traffic into the tunnel interface; CVE-2019-14899 drop in INPUT (Connected, LAN on)
+10. Allow traffic into the tunnel interface; CVE-2019-14899 drop in INPUT
 11. Accept the inbound-exemption mark (INPUT/OUTPUT, only if exemptions exist)
 12. DNS escape hatch (rate-limited)
 13. Block DNS port 53 (reject)
 14. NTP escape hatch (rate-limited)
-15. LAN destinations, if enabled: accept in OUTPUT, return in FORWARD
+15. LAN destinations: accept in OUTPUT, return in FORWARD; with the LAN blocked, only the
+    router's replies in OUTPUT
 16. Final reject (catch-all)
 ```
 

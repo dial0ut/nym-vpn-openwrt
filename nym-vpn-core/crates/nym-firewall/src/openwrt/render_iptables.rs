@@ -116,6 +116,9 @@ fn render_rule(rule: &Rule, family: AddrFamily) -> String {
     if let Some(ct) = m.ct_state {
         match ct {
             CtState::New => parts.push("-m conntrack --ctstate NEW".into()),
+            CtState::Reply => {
+                parts.push("-m conntrack --ctstate RELATED,ESTABLISHED --ctdir REPLY".into());
+            }
         }
     }
     if let Some(mark) = m.mark {
@@ -309,6 +312,16 @@ mod tests {
             render_rule(&rule, AddrFamily::V4),
             "-i wan -p tcp --dport 443 -m conntrack --ctstate NEW \
              -j CONNMARK --set-xmark 0x14e/0x1ff"
+        );
+    }
+
+    #[test]
+    fn renders_lan_reply_accept() {
+        let lan: ipnetwork::IpNetwork = "192.168.0.0/16".parse().unwrap();
+        let rule = Rule::accept(Family::V4).daddr(lan).ct_reply();
+        assert_eq!(
+            render_rule(&rule, AddrFamily::V4),
+            "-d 192.168.0.0/16 -m conntrack --ctstate RELATED,ESTABLISHED --ctdir REPLY -j ACCEPT"
         );
     }
 

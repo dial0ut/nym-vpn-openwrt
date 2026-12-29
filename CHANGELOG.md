@@ -107,6 +107,10 @@ the GitHub release notes.
 - Inbound Services did not work for a service on the router itself, such as
   LuCI, SSH or a WireGuard server, on OpenWrt 22.03 and newer: the replies
   went into the tunnel unless the client was on the router's own WAN network.
+- `nym-vpnc lan set block` with the kill-switch on cut the LAN off from the
+  router itself: LuCI, SSH and DNS stopped answering until a power cycle. The
+  router now answers its LAN; only traffic between local networks and
+  connections the router opens to LAN devices are blocked.
 - After removing and reinstalling the package, LuCI listed the split-tunnel
   entries as active but nothing applied them until the next edit. The service
   now applies the list whenever it starts, which also covers a list restored
