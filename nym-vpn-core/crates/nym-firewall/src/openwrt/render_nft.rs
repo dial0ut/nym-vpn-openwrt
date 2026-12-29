@@ -67,10 +67,15 @@ fn render_mangle_chain(out: &mut String, chain_name: &str, hook: &str, chain: &C
         hook == "output" || chain.rules.iter().all(|r| r.matches.skuid.is_none()),
         "skuid match emitted on non-output hook {hook}"
     );
+    // The router picks a local packet's route before the output hook, and only
+    // a `route` chain looks it up again when the mark changes. As a `filter`
+    // chain it left the replies of an exempt service on the router in the
+    // tunnel. iptables' mangle OUTPUT does this by itself.
+    let chain_type = if hook == "output" { "route" } else { "filter" };
     writeln!(out, "    chain {chain_name} {{").unwrap();
     writeln!(
         out,
-        "        type filter hook {hook} priority mangle {sign} {abs};",
+        "        type {chain_type} hook {hook} priority mangle {sign} {abs};",
         sign = if MANGLE_PRIORITY_OFFSET < 0 { "-" } else { "+" },
         abs = MANGLE_PRIORITY_OFFSET.unsigned_abs(),
     )
@@ -406,7 +411,7 @@ mod tests {
         assert!(script.contains("chain mangle_prerouting"));
         assert!(script.contains("chain mangle_output"));
         assert!(script.contains("type filter hook prerouting priority mangle - 10"));
-        assert!(script.contains("type filter hook output priority mangle - 10"));
+        assert!(script.contains("type route hook output priority mangle - 10"));
         assert!(script.contains("meta mark set ct mark and 0x1ff"));
         assert!(script.contains(
             "iifname \"wan\" ct state new tcp dport 443 ct mark set ct mark and 0xfffffe00 or 0x14e"
